@@ -7,10 +7,11 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+from traceback import walk_tb
 from zipfile import ZIP_STORED, ZipFile
 
 import requests
@@ -32,6 +33,21 @@ PAGE_SIZE = 8
 MAX_ACTIVE_CHATS = 4
 LANGUAGE_OPTIONS = {"auto": None, "ru": "Русский", "en": "English"}
 LOG = logging.getLogger("soul-search")
+JOB_STAGE = ContextVar("job_stage", default="dispatch")
+
+
+def failure_details(error):
+    # Exception messages and source lines may contain request URLs or user data.
+    location = "unknown"
+    for frame, line in walk_tb(error.__traceback__):
+        module = frame.f_globals.get("__name__", "")
+        if module.startswith("soul_search.") or module == __name__:
+            filename = Path(frame.f_code.co_filename).name
+            location = f"{filename}:{line} ({frame.f_code.co_name})"
+    reason = type(error).__name__
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        reason += f" (HTTP {error.response.status_code})"
+    return f"{reason} at {location}"
 
 
 def format_bytes(size):
@@ -312,6 +328,7 @@ class Bot:
             if chat_id != self.admin:
                 self.send(chat_id, tr("admin_only"))
                 return
+            JOB_STAGE.set("reconnect")
             connected = self.soulseek.reconnect()
             self.send(chat_id, tr("reconnected") if connected else
                       tr("reconnect_failed"))
@@ -328,10 +345,13 @@ class Bot:
         if not words(query) or query.startswith("/") or len(query) > 160:
             self.send(chat_id, tr("invalid_query"))
             return
+        JOB_STAGE.set("show search progress")
         self.send(chat_id, tr("searching"))
         self.results.pop(chat_id, None)
+        JOB_STAGE.set("search")
         candidates = [item for item in self.soulseek.search(query, album)
                       if item.file["size"] <= MAX_JOB]
+        JOB_STAGE.set("show results")
         if not candidates:
             self.send(chat_id, tr("no_results"))
             return
@@ -392,6 +412,7 @@ class Bot:
             "chat_id": chat_id, "message_id": message_id, **menu})
 
     def download(self, chat_id, candidates, album, codec="all"):
+        JOB_STAGE.set("create download directory")
         work = ROOT / str(uuid.uuid4())
         work.mkdir()
         control = TransferControl()
@@ -414,6 +435,7 @@ class Bot:
                     break
                 job = work / str(uuid.uuid4())
                 try:
+                    JOB_STAGE.set("select files")
                     files = self.soulseek.selection(item, album, codec)
                     size = sum(f["size"] for f in files)
                     if size > min(MAX_JOB, self.upload_limit):
@@ -423,17 +445,20 @@ class Bot:
                     title = item.path.parent.name if album else identity[0]
                     control.check()
                 except (requests.RequestException, ValueError, OSError) as error:
-                    self.log_download_failure(peer, error)
+                    self.log_download_failure(len(tried), error)
                     continue
+                JOB_STAGE.set("show download progress")
                 if remove_progress:
                     remove_progress(tr("trying_source"))
                 update, remove_progress = self.download_progress(chat_id, title, size, control)
                 try:
+                    JOB_STAGE.set("download from peer")
                     completed = self.soulseek.download(item, files, job, progress=update, control=control)
                 except (requests.RequestException, ValueError, OSError) as error:
                     control.check()
-                    self.log_download_failure(peer, error)
+                    self.log_download_failure(len(tried), error)
                     continue
+                JOB_STAGE.set("prepare files")
                 update(tr("preparing"))
                 if any(file.suffix.lower() == ".flac" for file in completed):
                     artwork(completed, job if album else None, self.contact,
@@ -441,6 +466,7 @@ class Bot:
                 control.check()
                 if album:
                     output = work / (safe_title(item.path.parent.name) + ".zip")
+                    JOB_STAGE.set("archive album")
                     with ZipFile(output, "w", ZIP_STORED) as archive:
                         for file in sorted(job.rglob("*")):
                             control.check()
@@ -453,11 +479,13 @@ class Bot:
                     update(tr("too_large_status"), final=True)
                     continue
                 try:
+                    JOB_STAGE.set("wait for upload")
                     update(tr("waiting_upload"))
                     while not self.mtproto_lock.acquire(timeout=0.5):
                         control.check()
                     try:
                         control.check()
+                        JOB_STAGE.set("upload to Telegram")
                         asyncio.run(self.deliver(chat_id, output, update, control, identity))
                     finally:
                         self.mtproto_lock.release()
@@ -466,9 +494,11 @@ class Bot:
                 except Exception:
                     update(tr("upload_failed"), final=True)
                     raise
+                JOB_STAGE.set("show completion")
                 remove_progress(tr("sent"))
                 return
             control.check()
+            JOB_STAGE.set("show download failure")
             if oversized:
                 message = tr("too_large", limit=self.upload_limit // 1_000_000)
             elif any(candidate.peer["username"] not in tried for candidate in candidates):
@@ -480,6 +510,7 @@ class Bot:
             else:
                 self.send(chat_id, message)
         except TransferCancelled:
+            JOB_STAGE.set("show cancellation")
             if update:
                 update(tr("cancelled"), final=True)
             else:
@@ -489,14 +520,9 @@ class Bot:
             shutil.rmtree(work)
 
     @staticmethod
-    def log_download_failure(peer, error):
-        if isinstance(error, requests.HTTPError) and error.response is not None:
-            reason = f"slskd HTTP {error.response.status_code}"
-        elif isinstance(error, ValueError):
-            reason = str(error)
-        else:
-            reason = type(error).__name__
-        LOG.info("Download from %s failed: %s", peer, reason)
+    def log_download_failure(attempt, error):
+        LOG.info("Peer attempt %d failed during %s: %s",
+                 attempt, JOB_STAGE.get(), failure_details(error))
 
     def cancel_transfer(self, chat_id, key):
         control = self.transfers.get(chat_id)
@@ -505,19 +531,24 @@ class Bot:
         return tr("cancelling")
 
     def job(self, chat_id, handler, *args):
+        stage_token = JOB_STAGE.set("dispatch")
         try:
             handler(chat_id, *args)
         except SoulseekOffline:
             self.send(chat_id, tr("offline"))
         except SoulseekSearchError as error:
-            LOG.warning("%s", error)
+            LOG.warning("Job %s failed during %s: %s",
+                        handler.__name__, JOB_STAGE.get(), failure_details(error))
             self.send(chat_id, tr("search_failed"))
         except Exception as error:
-            LOG.error("Job failed: %s", type(error).__name__)
+            LOG.error("Job %s failed during %s: %s",
+                      handler.__name__, JOB_STAGE.get(), failure_details(error))
             try:
                 self.send(chat_id, tr("job_failed"))
             except requests.RequestException:
                 LOG.warning("Couldn't notify Telegram user")
+        finally:
+            JOB_STAGE.reset(stage_token)
 
     def run(self):
         for attempt in range(15):
