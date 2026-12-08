@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!src/
+!src/soul_search/
+!src/soul_search/*.py
+!src/soul_search/locales/
+!src/soul_search/locales/*.json
+!telegram-api/
+!telegram-api/Dockerfile

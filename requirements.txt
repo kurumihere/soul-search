@@ -1,0 +1,5 @@
+requests==2.32.5
+mutagen==1.47.0
+Pillow==13.0.0
+Telethon==1.46.0
+cryptg==0.6.1

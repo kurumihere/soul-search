@@ -1,0 +1,75 @@
+name: soul-search
+
+services:
+  telegram-api:
+    build:
+      context: .
+      dockerfile: telegram-api/Dockerfile
+    network_mode: host
+    user: "${APP_UID}:${APP_GID}"
+    env_file:
+      - telegram-api.env
+    volumes:
+      - ./data/telegram-api:/var/lib/telegram-bot-api
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  bot:
+    build: .
+    depends_on:
+      slskd:
+        condition: service_healthy
+      telegram-api:
+        condition: service_started
+    network_mode: host
+    user: "${APP_UID}:${APP_GID}"
+    env_file:
+      - api.env
+      - bot.env
+      - telegram-api.env
+    volumes:
+      - ./data/downloads:/downloads
+      - ./data/mtproto:/var/lib/soul-search
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  slskd:
+    image: ${SLSKD_IMAGE:-slskd/slskd@sha256:d0963a3e5b16facd295bf4f2156dad0182f246b1b21a032cae12f5494c694843}
+    network_mode: host
+    user: "${APP_UID}:${APP_GID}"
+    env_file:
+      - api.env
+      - slskd.env
+    environment:
+      SLSKD_HTTP_IP_ADDRESS: 127.0.0.1
+      SLSKD_HTTPS_IP_ADDRESS: 127.0.0.1
+      SLSKD_DOWNLOADS_DIR: /downloads
+      SLSKD_SLSK_LISTEN_PORT: "50300"
+      SLSKD_UMASK: "077"
+    volumes:
+      - ./data/slskd:/app
+      - ./data/downloads:/downloads
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
