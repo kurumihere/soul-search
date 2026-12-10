@@ -22,6 +22,7 @@ FORMATS = {".flac": 4, ".alac": 3, ".wav": 3, ".ape": 3, ".wv": 3,
 
 
 ASSETS = {".jpg", ".jpeg", ".png", ".cue", ".log"}
+LOSSLESS = {".flac", ".alac", ".wav", ".ape", ".wv"}
 
 
 @lru_cache(maxsize=16384)
@@ -60,6 +61,15 @@ def extension(file):
 def peer_order(peer):
     return (bool(peer.get("hasFreeUploadSlot")), peer.get("uploadSpeed") or 0,
             -(peer.get("queueLength") or 0))
+
+
+def audio_quality(file):
+    codec = extension(file)
+    sample_rate = file.get("sampleRate") or 0
+    bitrate = file.get("bitRate") or 0
+    if codec in LOSSLESS or (codec == ".m4a" and file.get("bitDepth")):
+        return (1, file.get("bitDepth") or 0, sample_rate, FORMATS[codec])
+    return (0, bitrate, sample_rate, FORMATS[codec])
 
 
 @dataclass
@@ -120,14 +130,17 @@ def rank(responses, query, album):
                 continue
             item = Candidate(peer, path, file)
             if album:
-                group = folders.setdefault((path.parent, extension(file)), item)
-                group.album_size += file["size"]
+                key = (path.parent, extension(file))
+                group = folders.get(key)
+                total = group.album_size if group else 0
+                if group is None or audio_quality(file) > audio_quality(group.file):
+                    group = folders[key] = item
+                group.album_size = total + file["size"]
             else:
                 matches.append(item)
         matches.extend(folders.values())
 
     def score(item):
-        file = item.file
         title = item.path.parent.name if album else track_identity(item.path)[0]
         title_words = words(title)
         title_match = match_quality(title_terms, title_words) if title_terms else 0
@@ -138,10 +151,8 @@ def rank(responses, query, album):
         suffix_hits = next((index for index, term in enumerate(reversed(terms)) if term not in title_keywords),
                            len(terms))
         match_path = item.path.parent if album else item.path.with_suffix("")
-        return (title_match, whole_title, suffix_hits, quality(match_path), title_hits, *peer_order(item.peer),
-                FORMATS[extension(file)],
-                file.get("bitDepth") or 0, file.get("sampleRate") or 0,
-                file.get("bitRate") or 0)
+        return (*audio_quality(item.file), title_match, whole_title, suffix_hits, quality(match_path),
+                title_hits, *peer_order(item.peer))
     return sorted(matches, key=score, reverse=True)
 
 

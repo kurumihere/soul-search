@@ -18,7 +18,7 @@
   "back_to_results": "Back to results",
   "choose_format": "Choose a file format",
   "format": "Format | {name}",
-  "best": "Best match",
+  "best": "Best available",
   "queue": "queue {count}",
   "queued": "queued",
   "unknown_speed": "speed unknown",
