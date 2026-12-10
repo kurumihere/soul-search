@@ -159,8 +159,8 @@ def lookup_cover(album, artist, title, contact):
     if not artist or not (album or title):
         return None
     agent = {"User-Agent": f"SoulSearch/0.1 ({contact})"}
-    mb = Client("https://musicbrainz.org/ws/2", headers=agent, trust_env=True)
-    archive = Client("https://coverartarchive.org", headers=agent, trust_env=True)
+    mb = Client("https://musicbrainz.org/ws/2", headers=agent)
+    archive = Client("https://coverartarchive.org", headers=agent)
     releases = dict.fromkeys(cover_releases(mb, album, artist, title))
     for kind, identifier in list(releases)[:3]:
         with archive.session.get(f"{archive.base}/{kind}/{identifier}/front-500",
