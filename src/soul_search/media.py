@@ -132,8 +132,8 @@ def cover_releases(mb, album, artist, title):
         if len(exact) == 1:
             yield "release-group", exact[0]["id"]
     elif title:
-        recordings = mb.json("GET", "/recording", params={"fmt": "json", "limit": 25,
-            "query": f"recording:{quoted(title)} AND artistname:{quoted(artist)} AND status:official"})["recordings"]
+        query = f"recording:{quoted(title)} AND artistname:{quoted(artist)} AND status:official"
+        recordings = mb.json("GET", "/recording", params={"query": query, "fmt": "json", "limit": 25})["recordings"]
         releases = [release for recording in recordings if matches(recording, title)
                     for release in recording.get("releases", [])
                     if release.get("status", "Official") == "Official"
