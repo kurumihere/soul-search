@@ -9,7 +9,7 @@ from mutagen.id3 import APIC, TIT2
 from mutagen.wave import WAVE
 from PIL import Image
 
-from soul_search.media import artwork, front_pictures, lookup_cover
+from soul_search.media import artwork, audio_thumbnail, front_pictures, lookup_cover
 
 
 class ArtworkTests(unittest.TestCase):
@@ -53,6 +53,18 @@ class ArtworkTests(unittest.TestCase):
         artwork([track], None, "contact", PureWindowsPath(r"Music\Artist - Song.wav"))
         self.lookup.assert_called_once_with("", "Artist", "Song", "contact")
         self.assertEqual(list(front_pictures(WAVE(track))), [self.cover])
+
+    def test_thumbnail_is_ready_to_upload_from_current_position(self):
+        track = self.make_wav("Song.wav")
+        self.lookup.return_value = "image/png", self.cover
+        artwork([track], None, "contact", PureWindowsPath(r"Music\Artist - Song.wav"))
+
+        with audio_thumbnail(track) as thumbnail:
+            data = thumbnail.read()
+
+        with Image.open(BytesIO(data)) as image:
+            self.assertEqual(image.format, "JPEG")
+            image.verify()
 
     def test_recording_lookup_downloads_cover_from_release_group(self):
         musicbrainz = Mock()

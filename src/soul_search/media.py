@@ -334,6 +334,7 @@ def audio_thumbnail(path):
                     preview = BytesIO()
                     ImageOps.exif_transpose(image).convert("RGB").save(preview, "JPEG", quality=85)
                 if preview.tell() < 200_000:
+                    preview.seek(0)
                     preview.name = "cover.jpg"
                     return preview
     except (*TAG_ERRORS, Image.DecompressionBombError):
