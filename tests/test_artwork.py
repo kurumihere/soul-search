@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path, PureWindowsPath
 from unittest.mock import MagicMock, Mock, patch
 
+import requests
 from mutagen.id3 import APIC, TIT2
 from mutagen.wave import WAVE
 from PIL import Image
@@ -83,3 +84,43 @@ class ArtworkTests(unittest.TestCase):
             self.assertEqual(lookup_cover("", "Artist", "Song", "contact"), ("image/png", self.cover))
         archive.session.get.assert_called_once_with(
             "https://coverartarchive.org/release-group/album/front-500", stream=True, timeout=12)
+
+    def test_vocadb_matches_song_and_artist_aliases_after_musicbrainz_error(self):
+        musicbrainz = Mock()
+        musicbrainz.json.side_effect = requests.ConnectionError()
+        vocadb = Mock()
+        url = "https://static.vocadb.net/img/Album/mainThumb/12770.jpg"
+        vocadb.json.side_effect = [
+            {"items": [
+                {"name": "終末のミュートロギア", "names": [{"value": "Mythologia's End"}],
+                 "artists": [{"name": "初音ミク", "artist": {"additionalNames": "Miku, Hatsune Miku"}}],
+                 "albums": [{"id": 12770, "name": "Paranormal LEGACY"}]},
+                {"name": "Mythologia's End", "artists": [{"name": "Other artist"}],
+                 "albums": [{"id": 42, "name": "Different album"}]},
+            ]},
+            {"mainPicture": {"urlThumb": url}},
+        ]
+        response = MagicMock(status_code=200)
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [self.cover]
+        vocadb.session.get.return_value = response
+
+        with patch("soul_search.media.Client", side_effect=[musicbrainz, Mock(), vocadb]):
+            self.assertEqual(lookup_cover("", "Hatsune Miku", "Mythologia's End", "contact"),
+                             ("image/png", self.cover))
+        vocadb.json.assert_called_with("GET", "/albums/12770", params={"fields": "MainPicture"}, timeout=8)
+        vocadb.session.get.assert_called_once_with(url, stream=True, timeout=12)
+
+    def test_vocadb_skips_ambiguous_albums(self):
+        musicbrainz = Mock()
+        musicbrainz.json.return_value = {"recordings": []}
+        vocadb = Mock()
+        vocadb.json.return_value = {"items": [
+            {"name": "Song", "artists": [{"name": "Artist"}],
+             "albums": [{"id": 1, "name": "Album one"}, {"id": 2, "name": "Album two"}]},
+        ]}
+
+        with patch("soul_search.media.Client", side_effect=[musicbrainz, Mock(), vocadb]):
+            self.assertIsNone(lookup_cover("", "Artist", "Song", "contact"))
+        vocadb.json.assert_called_once()
+        vocadb.session.get.assert_not_called()

@@ -155,26 +155,68 @@ def cover_releases(mb, album, artist, title):
             yield ("release-group", group["id"]) if group.get("id") else ("release", release["id"])
 
 
+def download_cover(client, url):
+    with client.session.get(url, stream=True, timeout=12) as response:
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            data.extend(chunk)
+            if len(data) > COVER_LIMIT:
+                return None
+        return image_cover(bytes(data))
+
+
+def vocadb_cover(album, artist, title, headers):
+    api = Client("https://vocadb.net/api", headers=headers)
+    songs = api.json("GET", "/songs", params={
+        "query": title, "nameMatchMode": "Exact", "fields": "Names,Artists,Albums", "maxEntries": 10,
+    }, timeout=8)["items"]
+    title_words, artist_words, album_words = words(title), words(artist), words(album)
+
+    def has_artist(song):
+        for credit in song.get("artists") or []:
+            entry = credit.get("artist") or {}
+            names = [credit.get("name") or "", entry.get("name") or "",
+                     *((entry.get("additionalNames") or "").split(","))]
+            if any(words(name) == artist_words for name in names):
+                return True
+        return False
+
+    albums = {}
+    for song in songs:
+        names = [song["name"], *(name["value"] for name in song.get("names") or [])]
+        if any(words(name) == title_words for name in names) and has_artist(song):
+            for entry in song.get("albums") or []:
+                albums[entry["id"]] = entry
+    same_title = [entry for entry in albums.values() if words(entry["name"]) == album_words]
+    candidates = same_title or list(albums.values())
+    if len(candidates) != 1:
+        return None
+    identifier = candidates[0]["id"]
+    release = api.json("GET", f"/albums/{identifier}", params={"fields": "MainPicture"}, timeout=8)
+    url = (release.get("mainPicture") or {}).get("urlThumb") or ""
+    if url.startswith("https://static.vocadb.net/img/Album/"):
+        return download_cover(api, url)
+    return None
+
+
 def lookup_cover(album, artist, title, contact):
     if not artist or not (album or title):
         return None
     agent = {"User-Agent": f"SoulSearch/0.1 ({contact})"}
     mb = Client("https://musicbrainz.org/ws/2", headers=agent)
     archive = Client("https://coverartarchive.org", headers=agent)
-    releases = dict.fromkeys(cover_releases(mb, album, artist, title))
-    for kind, identifier in list(releases)[:3]:
-        with archive.session.get(f"{archive.base}/{kind}/{identifier}/front-500",
-                                 stream=True, timeout=12) as response:
-            if response.status_code == 404:
-                continue
-            response.raise_for_status()
-            data = bytearray()
-            for chunk in response.iter_content(chunk_size=65536):
-                data.extend(chunk)
-                if len(data) > COVER_LIMIT:
-                    break
-            if cover := image_cover(bytes(data)):
+    try:
+        releases = dict.fromkeys(cover_releases(mb, album, artist, title))
+        for kind, identifier in list(releases)[:3]:
+            if cover := download_cover(archive, f"{archive.base}/{kind}/{identifier}/front-500"):
                 return cover
+    except (requests.RequestException, KeyError):
+        LOG.info("MusicBrainz or Cover Art Archive was unavailable")
+    if title:
+        return vocadb_cover(album, artist, title, agent)
     return None
 
 
