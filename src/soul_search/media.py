@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 import unicodedata
 from base64 import b64decode, b64encode
 from io import BytesIO
@@ -118,6 +119,17 @@ def image_cover(data):
 
 
 def cover_releases(mb, album, artist, title):
+    def search(resource, query, limit):
+        params = {"query": query, "fmt": "json", "limit": limit}
+        for delay in (2, 4):
+            try:
+                return mb.json("GET", resource, params=params)
+            except requests.HTTPError as error:
+                if error.response is None or error.response.status_code != 503:
+                    raise
+                time.sleep(delay)
+        return mb.json("GET", resource, params=params)
+
     def quoted(value):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -126,14 +138,14 @@ def cover_releases(mb, album, artist, title):
             words(credit.get("name", "")) == words(artist) for credit in entry.get("artist-credit", []))
 
     if album:
-        groups = mb.json("GET", "/release-group", params={"fmt": "json", "limit": 10,
-            "query": f"releasegroup:{quoted(album)} AND artist:{quoted(artist)}"})["release-groups"]
+        query = f"releasegroup:{quoted(album)} AND artist:{quoted(artist)}"
+        groups = search("/release-group", query, 10)["release-groups"]
         exact = [group for group in groups if matches(group, album)]
         if len(exact) == 1:
             yield "release-group", exact[0]["id"]
     elif title:
         query = f"recording:{quoted(title)} AND artistname:{quoted(artist)} AND status:official"
-        recordings = mb.json("GET", "/recording", params={"query": query, "fmt": "json", "limit": 25})["recordings"]
+        recordings = search("/recording", query, 25)["recordings"]
         releases = [release for recording in recordings if matches(recording, title)
                     for release in recording.get("releases", [])
                     if release.get("status", "Official") == "Official"
