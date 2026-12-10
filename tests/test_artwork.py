@@ -1,0 +1,73 @@
+import tempfile
+import unittest
+import wave
+from io import BytesIO
+from pathlib import Path, PureWindowsPath
+from unittest.mock import MagicMock, Mock, patch
+
+from mutagen.id3 import APIC, TIT2
+from mutagen.wave import WAVE
+from PIL import Image
+
+from soul_search.media import artwork, front_pictures, lookup_cover
+
+
+class ArtworkTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        image = BytesIO()
+        Image.new("RGB", (10, 10)).save(image, "PNG")
+        self.cover = image.getvalue()
+        self.lookup = self.enterContext(patch("soul_search.media.lookup_cover", return_value=None))
+
+    def make_wav(self, name):
+        path = self.root / name
+        with wave.open(str(path), "wb") as stream:
+            stream.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
+            stream.writeframes(b"\0" * 100)
+        return path
+
+    def test_embeds_peer_cover_in_wav_and_preserves_existing_tags(self):
+        track = self.make_wav("Song.wav")
+        tagged = WAVE(track)
+        tagged.add_tags()
+        tagged.tags.add(TIT2(text=["Song"]))
+        tagged.tags.add(APIC(mime="image/png", type=4, desc="Cover", data=self.cover))
+        tagged.save()
+        fetch_neighbor = Mock(return_value=("image/png", self.cover))
+        remote_path = PureWindowsPath(r"Artist\Album\Song.wav")
+
+        artwork([track], None, "contact", remote_path, fetch_neighbor)
+        artwork([track], None, "contact", remote_path, fetch_neighbor)
+
+        tagged = WAVE(track)
+        self.assertEqual(list(front_pictures(tagged)), [self.cover])
+        self.assertEqual(tagged.tags["APIC:Cover"].type, 4)
+        self.assertEqual(tagged.tags["TIT2"].text, ["Song"])
+        fetch_neighbor.assert_called_once_with()
+        self.lookup.assert_not_called()
+
+    def test_untagged_track_tries_online_lookup_using_remote_filename(self):
+        track = self.make_wav("Song.wav")
+        self.lookup.return_value = "image/png", self.cover
+        artwork([track], None, "contact", PureWindowsPath(r"Music\Artist - Song.wav"))
+        self.lookup.assert_called_once_with("", "Artist", "Song", "contact")
+        self.assertEqual(list(front_pictures(WAVE(track))), [self.cover])
+
+    def test_recording_lookup_downloads_cover_from_release_group(self):
+        musicbrainz = Mock()
+        musicbrainz.json.return_value = {"recordings": [
+            {"title": "Song", "artist-credit": [{"name": "Artist"}],
+             "releases": [{"date": "2010", "release-group": {"id": "compilation",
+                                                            "secondary-types": ["Compilation"]}},
+                          {"date": "2015", "release-group": {"id": "album"}}]},
+        ]}
+        archive = Mock(base="https://coverartarchive.org")
+        response = MagicMock(status_code=200)
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [self.cover]
+        archive.session.get.return_value = response
+        with patch("soul_search.media.Client", side_effect=[musicbrainz, archive]):
+            self.assertEqual(lookup_cover("", "Artist", "Song", "contact"), ("image/png", self.cover))
+        archive.session.get.assert_called_once_with(
+            "https://coverartarchive.org/release-group/album/front-500", stream=True, timeout=12)

@@ -1,12 +1,19 @@
 import logging
 import re
 import unicodedata
+from base64 import b64decode, b64encode
 from io import BytesIO
 from pathlib import PureWindowsPath
 
 import requests
 from mutagen import File as audio_file, MutagenError
+from mutagen.aac import AAC
+from mutagen.apev2 import APEBinaryValue, APEv2, APEv2File
 from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, ID3FileType
+from mutagen.mp4 import MP4, MP4Cover
+from mutagen.ogg import OggFileType
+from mutagen.wave import WAVE
 from PIL import Image, ImageOps
 
 from .http_client import Client
@@ -16,6 +23,8 @@ LOG = logging.getLogger("soul-search")
 
 
 COVER_LIMIT = 10_000_000
+COVER_FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png"}
+TAG_ERRORS = (OSError, MutagenError, ValueError)
 
 
 def words(value):
@@ -86,102 +95,237 @@ def nearby_cover(files):
     images = sorted((file for file in files if cover_priority(file)),
                     key=lambda file: (-cover_priority(file), file.name.casefold()))
     for file in images:
-        with file.open("rb") as stream:
-            data = stream.read(COVER_LIMIT + 1)
-        if len(data) > COVER_LIMIT:
-            continue
-        if data.startswith(b"\xff\xd8\xff"):
-            return "image/jpeg", data
-        if data.startswith(b"\x89PNG\r\n\x1a\n"):
-            return "image/png", data
+        try:
+            with file.open("rb") as stream:
+                cover = image_cover(stream.read(COVER_LIMIT + 1))
+            if cover:
+                return cover
+        except OSError:
+            LOG.info("Unable to read a downloaded cover")
     return None
 
 
-def lookup_cover(track, contact):
-    album = (track.get("album") or [""])[0]
-    artist = (track.get("albumartist") or track.get("artist") or [""])[0]
-    if not artist or not album:
+def image_cover(data):
+    if not data or len(data) > COVER_LIMIT:
+        return None
+    try:
+        with Image.open(BytesIO(data), formats=list(COVER_FORMATS)) as image:
+            mime = COVER_FORMATS[image.format]
+            image.verify()
+        return mime, data
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+
+
+def cover_releases(mb, album, artist, title):
+    def quoted(value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def matches(entry, name):
+        return words(entry["title"]) == words(name) and any(
+            words(credit.get("name", "")) == words(artist) for credit in entry.get("artist-credit", []))
+
+    if album:
+        groups = mb.json("GET", "/release-group", params={"fmt": "json", "limit": 10,
+            "query": f"releasegroup:{quoted(album)} AND artist:{quoted(artist)}"})["release-groups"]
+        exact = [group for group in groups if matches(group, album)]
+        if len(exact) == 1:
+            yield "release-group", exact[0]["id"]
+    elif title:
+        recordings = mb.json("GET", "/recording", params={"fmt": "json", "limit": 25,
+            "query": f"recording:{quoted(title)} AND artistname:{quoted(artist)} AND status:official"})["recordings"]
+        releases = [release for recording in recordings if matches(recording, title)
+                    for release in recording.get("releases", [])
+                    if release.get("status", "Official") == "Official"
+                    and not release.get("release-group", {}).get("secondary-types")]
+        for release in sorted(releases, key=lambda entry: entry.get("date") or "9999"):
+            group = release.get("release-group", {})
+            yield ("release-group", group["id"]) if group.get("id") else ("release", release["id"])
+
+
+def lookup_cover(album, artist, title, contact):
+    if not artist or not (album or title):
         return None
     agent = {"User-Agent": f"SoulSearch/0.1 ({contact})"}
-    mb = Client("https://musicbrainz.org/ws/2", agent)
-    album_query, artist_query = (value.replace("\\", "\\\\").replace('"', '\\"')
-                                 for value in (album, artist))
-    groups = mb.json("GET", "/release-group", params={"fmt": "json", "limit": 10,
-        "query": f'releasegroup:"{album_query}" AND artist:"{artist_query}"'})["release-groups"]
-    exact = [g for g in groups if words(g["title"]) == words(album) and
-             any(words(a.get("name", "")) == words(artist) for a in g.get("artist-credit", []))]
-    if len(exact) != 1:
-        return None
-    cover_api = Client("https://coverartarchive.org", headers=agent)
-    with cover_api.session.get(f"{cover_api.base}/release-group/{exact[0]['id']}/front-500",
-                               stream=True, timeout=12) as cover:
-        cover.raise_for_status()
-        mime = cover.headers.get("Content-Type", "").split(";")[0]
-        if mime in {"image/jpeg", "image/png"}:
-            data = cover.raw.read(COVER_LIMIT + 1, decode_content=True)
-            if data and len(data) <= COVER_LIMIT:
-                return mime, data
+    mb = Client("https://musicbrainz.org/ws/2", headers=agent, trust_env=True)
+    archive = Client("https://coverartarchive.org", headers=agent, trust_env=True)
+    releases = dict.fromkeys(cover_releases(mb, album, artist, title))
+    for kind, identifier in list(releases)[:3]:
+        with archive.session.get(f"{archive.base}/{kind}/{identifier}/front-500",
+                                 stream=True, timeout=12) as response:
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            data = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                data.extend(chunk)
+                if len(data) > COVER_LIMIT:
+                    break
+            if cover := image_cover(bytes(data)):
+                return cover
     return None
 
 
-def artwork(files, folder, contact, fetch_neighbor=None):
-    tracks = []
-    for file in files:
-        if file.suffix.lower() == ".flac":
+def cover_track(path):
+    options = [AAC, MP4] if path.suffix.lower() == ".aac" else None
+    track = audio_file(path, options=options)
+    if isinstance(track, AAC):
+        # Raw AAC can carry ID3 tags before the ADTS frames.
+        ape = APEv2File(path)
+        return ape if ape.tags is not None else ID3FileType(path)
+    if isinstance(track, (FLAC, ID3FileType, WAVE, MP4, OggFileType, APEv2File)):
+        return track
+    return None
+
+
+def front_pictures(track):
+    tags = track.tags
+    if isinstance(track, FLAC):
+        yield from (picture.data for picture in track.pictures if picture.type == 3 and picture.data)
+    elif isinstance(tags, ID3):
+        yield from (picture.data for picture in tags.getall("APIC") if picture.type == 3 and picture.data)
+    elif isinstance(track, MP4):
+        yield from (data for data in track.get("covr", []) if data)
+    elif isinstance(tags, APEv2):
+        picture = tags.get("Cover Art (Front)")
+        if isinstance(picture, APEBinaryValue):
+            _, _, data = bytes(picture).partition(b"\0")
+            if data:
+                yield data
+    elif isinstance(track, OggFileType):
+        for encoded in track.get("metadata_block_picture", []):
             try:
-                tracks.append(FLAC(file))
-            except (OSError, MutagenError):
-                LOG.info("Unable to read FLAC tags")
-    missing = [track for track in tracks if not any(pic.type == 3 for pic in track.pictures)]
+                picture = Picture(b64decode(encoded))
+            except TAG_ERRORS:
+                continue
+            if picture.type == 3 and picture.data:
+                yield picture.data
+        for encoded in track.get("coverart", []):
+            try:
+                if data := b64decode(encoded):
+                    yield data
+            except ValueError:
+                continue
+
+
+def embed_cover(track, mime, data):
+    picture = Picture()
+    picture.type, picture.mime, picture.data = 3, mime, data
+    if isinstance(track, FLAC):
+        track.add_picture(picture)
+    else:
+        if track.tags is None:
+            track.add_tags()
+        if isinstance(track.tags, ID3):
+            # APIC frames are keyed by description, so preserve frames for other artwork.
+            description = "Cover"
+            while "APIC:" + description in track.tags:
+                description += " "
+            track.tags.add(APIC(mime=mime, type=3, desc=description, data=data))
+        elif isinstance(track, MP4):
+            image_format = MP4Cover.FORMAT_JPEG if mime == "image/jpeg" else MP4Cover.FORMAT_PNG
+            track["covr"] = [MP4Cover(data, imageformat=image_format)]
+        elif isinstance(track.tags, APEv2):
+            name = b"cover.jpg" if mime == "image/jpeg" else b"cover.png"
+            track["Cover Art (Front)"] = name + b"\0" + data
+        elif isinstance(track, OggFileType):
+            track["metadata_block_picture"] = [*track.get("metadata_block_picture", []),
+                                               b64encode(picture.write()).decode("ascii")]
+    track.save()
+
+
+def cover_identity(track, remote_path, album_download):
+    def tag(vorbis, id3, mp4):
+        if isinstance(track.tags, ID3):
+            frames = track.tags.getall(id3)
+            return str(frames[0]).strip() if frames else ""
+        if isinstance(track.tags, APEv2):
+            return str(track.get(vorbis, "")).strip()
+        values = track.get(mp4 if isinstance(track, MP4) else vorbis, [])
+        return values[0].strip() if values else ""
+
+    title, artist = track_identity(remote_path)
+    album = tag("album", "TALB", "\u00a9alb")
+    artist = tag("albumartist", "TPE2", "aART") or tag("artist", "TPE1", "\u00a9ART") or artist
+    if not album and album_download:
+        album = remote_path.parent.name
+        prefix, separator, name = album.partition(" - ")
+        if separator and words(prefix) == words(artist or ""):
+            album = name
+    return album, artist, tag("title", "TIT2", "\u00a9nam") or title
+
+
+def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
+    tracks = {}
+    missing = []
+    embedded = None
+    for file in files:
+        if file.suffix.lower() in {".jpg", ".jpeg", ".png", ".cue", ".log"}:
+            continue
+        try:
+            track = cover_track(file)
+            if track is None:
+                continue
+            tracks[file] = track
+            pictures = list(front_pictures(track))
+            if not pictures:
+                missing.append(track)
+            elif embedded is None and folder:
+                embedded = next((cover for data in pictures if (cover := image_cover(data))), None)
+        except TAG_ERRORS:
+            LOG.info("Unable to read artwork tags")
     if not missing:
-        return bool(tracks)
+        return
+
+    local_cover = nearby_cover(files)
+    cover = local_cover or embedded
     try:
-        local_cover = nearby_cover(files)
-        cover = local_cover
         if not cover and fetch_neighbor:
             cover = fetch_neighbor()
         if not cover:
-            cover = next(((pic.mime, pic.data) for track in tracks for pic in track.pictures
-                          if pic.type == 3 and pic.mime in {"image/jpeg", "image/png"} and pic.data), None)
-        if not cover:
-            cover = lookup_cover(missing[0], contact)
-        if not cover:
-            return False
-        mime, data = cover
-        for track in missing:
-            picture = Picture()
-            picture.type, picture.mime, picture.data = 3, mime, data
-            track.add_picture(picture)
-            track.save()
-        if folder and not local_cover:
-            name = "cover.jpg" if mime == "image/jpeg" else "cover.png"
-            if not (folder / name).exists():
-                (folder / name).write_bytes(data)
-        return True
-    except (requests.RequestException, OSError, MutagenError, KeyError, ValueError):
-        LOG.info("Artwork lookup or tagging was unavailable")
-        return False
+            identities = [cover_identity(track, remote_path.parent / file.name if folder else remote_path, bool(folder))
+                          for file, track in tracks.items()]
+            identity = next((entry for entry in identities if entry[0] and entry[1]), None)
+            identity = identity or next((entry for entry in identities if entry[1]), None)
+            if identity:
+                cover = lookup_cover(*identity, contact)
+    except (requests.RequestException, KeyError, *TAG_ERRORS):
+        LOG.info("Artwork lookup was unavailable")
+    if not cover:
+        return
+    mime, data = cover
+    for track in missing:
+        try:
+            embed_cover(track, mime, data)
+        except TAG_ERRORS:
+            LOG.info("Unable to embed artwork")
+    if folder and not local_cover:
+        name = "cover.jpg" if mime == "image/jpeg" else "cover.png"
+        try:
+            with (folder / name).open("xb") as stream:
+                stream.write(data)
+        except OSError:
+            LOG.info("Unable to save a separate album cover")
 
 
 def safe_title(title):
     return re.sub(r"[^\w .()-]", "_", title).strip(". ")[:90] or "Soulseek"
 
 
-def flac_thumbnail(path):
-    if path.suffix.lower() != ".flac":
-        return None
+def audio_thumbnail(path):
     try:
-        for picture in FLAC(path).pictures:
-            if picture.type != 3 or not picture.data:
-                continue
-            with Image.open(BytesIO(picture.data)) as image:
-                image.thumbnail((320, 320))
-                preview = BytesIO()
-                ImageOps.exif_transpose(image).convert("RGB").save(preview, "JPEG", quality=85)
-            if preview.tell() < 200_000:
-                return ("cover.jpg", preview.getvalue(), "image/jpeg")
-    except (OSError, MutagenError, Image.DecompressionBombError):
-        LOG.info("Unable to create Telegram preview from FLAC artwork")
+        track = cover_track(path)
+        if track is not None:
+            for data in front_pictures(track):
+                with Image.open(BytesIO(data)) as image:
+                    image.thumbnail((320, 320))
+                    preview = BytesIO()
+                    ImageOps.exif_transpose(image).convert("RGB").save(preview, "JPEG", quality=85)
+                if preview.tell() < 200_000:
+                    preview.name = "cover.jpg"
+                    return preview
+    except (*TAG_ERRORS, Image.DecompressionBombError):
+        LOG.info("Unable to create a Telegram preview from embedded artwork")
     return None
 
 

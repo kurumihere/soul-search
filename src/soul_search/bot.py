@@ -9,7 +9,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
-from io import BytesIO
 from pathlib import Path
 from traceback import walk_tb
 from zipfile import ZIP_STORED, ZipFile
@@ -19,8 +18,8 @@ from telethon import TelegramClient
 from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename, PeerUser
 
 from .http_client import Client
-from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, cover_priority, display_title,
-                   flac_thumbnail, nearby_cover, safe_title, track_identity, words)
+from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thumbnail, cover_priority,
+                   display_title, nearby_cover, safe_title, track_identity, words)
 from .messages import byte_units, language, locale_for, translate as tr
 from .settings import ChatSettings, SettingsStore
 from .soulseek import (FORMATS, Candidate, Soulseek, SoulseekOffline, SoulseekSearchError,
@@ -267,11 +266,8 @@ class Bot:
                 options["caption"] = " | ".join([codec[1:].upper(), *tags["specs"]])
             if codec == ".flac":
                 options["mime_type"] = "audio/flac"
-                thumbnail = flac_thumbnail(path)
-                if thumbnail:
-                    preview = BytesIO(thumbnail[1])
-                    preview.name = thumbnail[0]
-                    options["thumb"] = preview
+            if thumbnail := audio_thumbnail(path):
+                options["thumb"] = thumbnail
 
         update(f"{tr('uploading')}\n{transfer_progress(0, path.stat().st_size)}")
         last_edit = time.monotonic()
@@ -311,17 +307,22 @@ class Bot:
 
     def fetch_neighbor(self, item, work, control):
         try:
+            control.check()
             files = [file for file in self.soulseek.directory(item, timeout=12)
                      if cover_priority(file["filename"]) and 0 < file["size"] <= COVER_LIMIT]
-            if not files:
-                return None
-            cover = max(files, key=lambda file: cover_priority(file["filename"]))
-            job = work / str(uuid.uuid4())
-            completed = self.soulseek.download(item, [cover], job, idle_timeout=20, control=control)
-            return nearby_cover(completed)
         except (requests.RequestException, OSError, KeyError, ValueError):
-            LOG.info("Peer's cover was unavailable")
+            LOG.info("Unable to browse the peer's directory for covers")
             return None
+        files.sort(key=lambda file: -cover_priority(file["filename"]))
+        for file in files[:3]:
+            job = work / str(uuid.uuid4())
+            try:
+                completed = self.soulseek.download(item, [file], job, idle_timeout=20, control=control)
+                if cover := nearby_cover(completed):
+                    return cover
+            except (requests.RequestException, OSError, ValueError):
+                LOG.info("Peer's cover was unavailable")
+        return None
 
     def handle(self, chat_id, text):
         if text == "/reconnect":
@@ -460,9 +461,8 @@ class Bot:
                     continue
                 JOB_STAGE.set("prepare files")
                 update(tr("preparing"))
-                if any(file.suffix.lower() == ".flac" for file in completed):
-                    artwork(completed, job if album else None, self.contact,
-                            None if album else lambda: self.fetch_neighbor(item, work, control))
+                artwork(completed, job if album else None, self.contact, item.path,
+                        None if album else lambda: self.fetch_neighbor(item, work, control))
                 control.check()
                 if album:
                     output = work / (safe_title(item.path.parent.name) + ".zip")

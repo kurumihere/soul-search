@@ -21,6 +21,7 @@ class TransferTests(unittest.TestCase):
 
         self.app = bot.Bot.__new__(bot.Bot)
         self.app.transfers = {}
+        self.app.contact = "test@example.com"
         self.app.upload_limit = 1024
         self.app.mtproto_lock = threading.Lock()
         self.app.soulseek = Soulseek("http://unused")
