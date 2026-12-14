@@ -252,8 +252,7 @@ def vocadb_cover(album, artist, title, headers):
     return None
 
 
-def itunes_cover(album, artist, title, headers):
-    api = Client("https://itunes.apple.com", headers=headers)
+def itunes_match(api, album, artist, title, duration=None):
     results = api.json("GET", "/search", params={
         "term": f"{artist} {title}", "entity": "song", "limit": 10,
     }, timeout=8)["results"]
@@ -263,11 +262,28 @@ def itunes_cover(album, artist, title, headers):
                 or words(song.get("trackName", "")) != words(title)
                 or (album and words(song.get("collectionName", "")) != words(album))):
             continue
+        if duration is not None:
+            millis = song.get("trackTimeMillis")
+            if not isinstance(millis, int) or abs(millis - duration * 1000) > 2000:
+                continue
         if song.get("collectionId"):
-            albums[song["collectionId"]] = song.get("artworkUrl100") or ""
+            key = song["collectionId"]
+            if duration is not None:
+                key = (key, song.get("discNumber"), song.get("trackNumber"))
+            albums[key] = song
     if len(albums) != 1:
         return None
-    url = next(iter(albums.values()))
+    return next(iter(albums.values()))
+
+
+def itunes_cover(album, artist, title, headers):
+    api = Client("https://itunes.apple.com", headers=headers)
+    if song := itunes_match(api, album, artist, title):
+        return itunes_picture(api, song)
+
+
+def itunes_picture(api, song):
+    url = song.get("artworkUrl100") or ""
     if re.fullmatch(r"https://is[0-9]+-ssl\.mzstatic\.com/image/thumb/.+/100x100bb\.jpg", url):
         return download_cover(api, url.removesuffix("100x100bb.jpg") + "500x500bb.jpg")
     return None
@@ -389,6 +405,36 @@ def cover_identity(track, remote_path, album_download):
     return clean_name(album), artist_name(artist or ""), split_credit(tagged_title)[0] or title
 
 
+def repair_flac(track, contact, needs_cover):
+    identifiers = ("musicbrainz_albumid", "catalog number", "catalognumber", "barcode")
+    if not track.tags or any(key in track.tags for key in identifiers):
+        return None
+    artist = track.get("artist", [""])[0]
+    title = track.get("title", [""])[0]
+    album = track.get("album", [""])[0]
+    if not words(artist) or not words(title) or (album and words(album) != words(artist)):
+        return None
+    # A dated or numbered release may genuinely be self-titled.
+    if album and any(track.get(key) for key in ("date", "year", "tracktotal", "totaltracks", "discnumber")):
+        return None
+    if words(track.get("albumartist", [artist])[0]) != words(artist):
+        return None
+    api = Client("https://itunes.apple.com", headers={"User-Agent": f"SoulSearch/0.1 ({contact})"})
+    song = itunes_match(api, "", artist, title, track.info.length)
+    if not song or not song.get("collectionName") or not song.get("trackNumber"):
+        return None
+    if words(album) != words(song["collectionName"]):
+        track["album"] = song["collectionName"]
+        track["tracknumber"] = str(song["trackNumber"])
+    for key, value in (("albumartist", artist), ("date", (song.get("releaseDate") or "")[:10]),
+                       ("genre", song.get("primaryGenreName")), ("tracknumber", song["trackNumber"])):
+        if value and not track.get(key):
+            track[key] = str(value)
+    track.save()
+    if needs_cover:
+        return itunes_picture(api, song)
+
+
 def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
     tracks = {}
     missing = []
@@ -408,11 +454,19 @@ def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
                 embedded = next((cover for data in pictures if (cover := image_cover(data))), None)
         except TAG_ERRORS:
             LOG.info("Unable to read artwork tags")
+    matched_cover = None
+    if not folder and len(tracks) == 1:
+        track = next(iter(tracks.values()))
+        if isinstance(track, FLAC):
+            try:
+                matched_cover = repair_flac(track, contact, bool(missing))
+            except (requests.RequestException, KeyError, *TAG_ERRORS):
+                LOG.info("Unable to complete FLAC metadata")
     if not missing:
         return
 
     local_cover = nearby_cover(files)
-    cover = local_cover or embedded
+    cover = local_cover or embedded or matched_cover
     try:
         if not cover and fetch_neighbor:
             cover = fetch_neighbor()
@@ -422,7 +476,10 @@ def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
             identity = next((entry for entry in identities if entry[0] and entry[1]), None)
             identity = identity or next((entry for entry in identities if entry[1]), None)
             if identity:
-                cover = lookup_cover(*identity, contact)
+                album, artist, title = identity
+                if not folder and words(album) == words(artist):
+                    album = ""
+                cover = lookup_cover(album, artist, title, contact)
     except (requests.RequestException, KeyError, *TAG_ERRORS):
         LOG.info("Artwork lookup was unavailable")
     if not cover:

@@ -10,7 +10,7 @@ from mutagen.id3 import APIC, TIT2
 from mutagen.wave import WAVE
 from PIL import Image
 
-from soul_search.media import artwork, audio_thumbnail, front_pictures, lookup_cover
+from soul_search.media import artwork, audio_thumbnail, front_pictures, lookup_cover, repair_flac
 
 
 class ArtworkTests(unittest.TestCase):
@@ -147,3 +147,41 @@ class ArtworkTests(unittest.TestCase):
             self.assertIsNone(lookup_cover("", artist, title, "contact"))
             self.assertEqual(lookup_cover(album, artist, title, "contact"), ("image/png", self.cover))
             download.assert_called_once_with(api, base + "500x500bb.jpg")
+
+
+class MetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.track = MagicMock()
+        self.track.tags = {"artist": ["Artist"], "title": ["Song"], "album": ["Artist"],
+                           "tracknumber": ["5"], "genre": ["Existing"]}
+        self.track.get.side_effect = self.track.tags.get
+        self.track.__setitem__.side_effect = self.track.tags.__setitem__
+        self.track.info.length = 237.05
+        self.song = dict(artistName="Artist", trackName="Song", trackTimeMillis=237053,
+                         collectionId=123, collectionName="Album", trackNumber=4,
+                         releaseDate="2011-12-30T12:00:00Z", primaryGenreName="Metal")
+        self.api = self.enterContext(patch("soul_search.media.Client")).return_value
+
+    def test_repairs_placeholder_album_and_keeps_existing_genre(self):
+        self.api.json.return_value = {"results": [self.song]}
+        repair_flac(self.track, "contact", False)
+        self.track.save.assert_called_once()
+        self.assertEqual(self.track.tags["album"], "Album")
+        self.assertEqual(self.track.tags["tracknumber"], "4")
+        self.assertEqual(self.track.tags["date"], "2011-12-30")
+        self.assertEqual(self.track.tags["genre"], ["Existing"])
+
+    def test_skips_ambiguous_matches_and_different_durations(self):
+        for songs in ([self.song, dict(self.song, collectionId=124)],
+                      [self.song, dict(self.song, trackNumber=8)],
+                      [dict(self.song, trackTimeMillis=240053)]):
+            self.api.json.return_value = {"results": songs}
+            repair_flac(self.track, "contact", False)
+        self.track.save.assert_not_called()
+        self.track.__setitem__.assert_not_called()
+
+    def test_protects_identified_self_titled_album(self):
+        self.track.tags["date"] = ["2011"]
+        repair_flac(self.track, "contact", False)
+        self.api.json.assert_not_called()
+        self.track.save.assert_not_called()
