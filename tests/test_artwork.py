@@ -120,7 +120,30 @@ class ArtworkTests(unittest.TestCase):
              "albums": [{"id": 1, "name": "Album one"}, {"id": 2, "name": "Album two"}]},
         ]}
 
-        with patch("soul_search.media.Client", side_effect=[musicbrainz, Mock(), vocadb]):
+        itunes = Mock()
+        itunes.json.return_value = {"results": []}
+        with patch("soul_search.media.Client", side_effect=[musicbrainz, Mock(), vocadb, itunes]):
             self.assertIsNone(lookup_cover("", "Artist", "Song", "contact"))
         vocadb.json.assert_called_once()
         vocadb.session.get.assert_not_called()
+
+    def test_itunes_fallback_requires_an_unambiguous_match(self):
+        artist = "Foreground Eclipse"
+        title = "I Bet You'll Forget That Even If You Noticed That"
+        album = "Each And Every Word Leaves Me Here Alone"
+        base = "https://is1-ssl.mzstatic.com/image/thumb/Music116/artwork.jpg/"
+        song = dict(artistName=artist, trackName=title, collectionName=album,
+                    collectionId=1, artworkUrl100=base + "100x100bb.jpg")
+        api = Mock()
+        api.json.return_value = {"results": [
+            song, dict(song, collectionId=2, collectionName="Other"),
+            dict(song, collectionId=3, trackName="Storytellers"),
+            dict(song, collectionId=4, artistName="Other"),
+        ]}
+        with (patch("soul_search.media.Client", return_value=api),
+              patch("soul_search.media.cover_releases", side_effect=requests.ConnectionError),
+              patch("soul_search.media.vocadb_cover", side_effect=requests.Timeout),
+              patch("soul_search.media.download_cover", return_value=("image/png", self.cover)) as download):
+            self.assertIsNone(lookup_cover("", artist, title, "contact"))
+            self.assertEqual(lookup_cover(album, artist, title, "contact"), ("image/png", self.cover))
+            download.assert_called_once_with(api, base + "500x500bb.jpg")

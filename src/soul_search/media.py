@@ -202,6 +202,27 @@ def vocadb_cover(album, artist, title, headers):
     return None
 
 
+def itunes_cover(album, artist, title, headers):
+    api = Client("https://itunes.apple.com", headers=headers)
+    results = api.json("GET", "/search", params={
+        "term": f"{artist} {title}", "entity": "song", "limit": 10,
+    }, timeout=8)["results"]
+    albums = {}
+    for song in results:
+        if (words(song.get("artistName", "")) != words(artist)
+                or words(song.get("trackName", "")) != words(title)
+                or (album and words(song.get("collectionName", "")) != words(album))):
+            continue
+        if song.get("collectionId"):
+            albums[song["collectionId"]] = song.get("artworkUrl100") or ""
+    if len(albums) != 1:
+        return None
+    url = next(iter(albums.values()))
+    if re.fullmatch(r"https://is[0-9]+-ssl\.mzstatic\.com/image/thumb/.+/100x100bb\.jpg", url):
+        return download_cover(api, url.removesuffix("100x100bb.jpg") + "500x500bb.jpg")
+    return None
+
+
 def lookup_cover(album, artist, title, contact):
     if not artist or not (album or title):
         return None
@@ -216,7 +237,12 @@ def lookup_cover(album, artist, title, contact):
     except (requests.RequestException, KeyError):
         LOG.info("MusicBrainz or Cover Art Archive was unavailable")
     if title:
-        return vocadb_cover(album, artist, title, agent)
+        try:
+            if cover := vocadb_cover(album, artist, title, agent):
+                return cover
+        except (requests.RequestException, KeyError):
+            LOG.info("VocaDB was unavailable")
+        return itunes_cover(album, artist, title, agent)
     return None
 
 
