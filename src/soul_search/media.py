@@ -3,6 +3,8 @@ import re
 import time
 import unicodedata
 from base64 import b64decode, b64encode
+from concurrent.futures import ThreadPoolExecutor, wait
+from html import unescape
 from io import BytesIO
 from pathlib import PureWindowsPath
 
@@ -17,14 +19,13 @@ from mutagen.ogg import OggFileType
 from mutagen.wave import WAVE
 from PIL import Image, ImageOps
 
+from .covers import COVER_LIMIT, CoverCache, best_cover, image_cover, signature
 from .http_client import Client
 from .messages import translate as tr
 
 LOG = logging.getLogger("soul-search")
 
 
-COVER_LIMIT = 10_000_000
-COVER_FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png"}
 TAG_ERRORS = (OSError, MutagenError, ValueError)
 
 
@@ -145,27 +146,15 @@ def cover_priority(name):
 def nearby_cover(files):
     images = sorted((file for file in files if cover_priority(file)),
                     key=lambda file: (-cover_priority(file), file.name.casefold()))
+    best = None
     for file in images:
         try:
             with file.open("rb") as stream:
                 cover = image_cover(stream.read(COVER_LIMIT + 1))
-            if cover:
-                return cover
+            best = best_cover(best, cover)
         except OSError:
             LOG.info("Unable to read a downloaded cover")
-    return None
-
-
-def image_cover(data):
-    if not data or len(data) > COVER_LIMIT:
-        return None
-    try:
-        with Image.open(BytesIO(data), formats=list(COVER_FORMATS)) as image:
-            mime = COVER_FORMATS[image.format]
-            image.verify()
-        return mime, data
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-        return None
+    return best
 
 
 def cover_releases(mb, album, artist, title):
@@ -241,15 +230,14 @@ def vocadb_cover(album, artist, title, headers):
             for entry in song.get("albums") or []:
                 albums[entry["id"]] = entry
     same_title = [entry for entry in albums.values() if words(entry["name"]) == album_words]
-    candidates = same_title or list(albums.values())
+    candidates = same_title if album_words else list(albums.values())
     if len(candidates) != 1:
         return None
     identifier = candidates[0]["id"]
     release = api.json("GET", f"/albums/{identifier}", params={"fields": "MainPicture"}, timeout=8)
-    url = (release.get("mainPicture") or {}).get("urlThumb") or ""
-    if url.startswith("https://static.vocadb.net/img/Album/"):
-        return download_cover(api, url)
-    return None
+    picture = release.get("mainPicture") or {}
+    urls = [picture.get(field) or "" for field in ("urlOriginal", "urlThumb")]
+    return download_versions(api, [url for url in urls if url.startswith("https://static.vocadb.net/img/Album/")])
 
 
 def itunes_match(api, album, artist, title, duration=None):
@@ -285,31 +273,113 @@ def itunes_cover(album, artist, title, headers):
 def itunes_picture(api, song):
     url = song.get("artworkUrl100") or ""
     if re.fullmatch(r"https://is[0-9]+-ssl\.mzstatic\.com/image/thumb/.+/100x100bb\.jpg", url):
-        return download_cover(api, url.removesuffix("100x100bb.jpg") + "500x500bb.jpg")
+        base = url.removesuffix("100x100bb.jpg")
+        return download_versions(api, [base + size for size in
+                                       ("100000x100000-999.jpg", "5000x5000bb.jpg", "500x500bb.jpg")])
     return None
 
 
-def lookup_cover(album, artist, title, contact):
-    if not artist or not (album or title):
-        return None
-    agent = {"User-Agent": f"SoulSearch/0.1 ({contact})"}
-    mb = Client("https://musicbrainz.org/ws/2", headers=agent)
-    archive = Client("https://coverartarchive.org", headers=agent)
-    try:
-        releases = dict.fromkeys(cover_releases(mb, album, artist, title))
-        for kind, identifier in list(releases)[:3]:
-            if cover := download_cover(archive, f"{archive.base}/{kind}/{identifier}/front-500"):
-                return cover
-    except (requests.RequestException, KeyError):
-        LOG.info("MusicBrainz or Cover Art Archive was unavailable")
-    if title:
+def download_versions(api, urls):
+    for url in urls:
         try:
-            if cover := vocadb_cover(album, artist, title, agent):
+            if cover := download_cover(api, url):
                 return cover
-        except (requests.RequestException, KeyError):
-            LOG.info("VocaDB was unavailable")
-        return itunes_cover(album, artist, title, agent)
+        except requests.RequestException:
+            continue
     return None
+
+
+def archive_cover(album, artist, title, headers):
+    mb = Client("https://musicbrainz.org/ws/2", headers=headers)
+    archive = Client("https://coverartarchive.org", headers=headers)
+    releases = dict.fromkeys(cover_releases(mb, album, artist, title))
+    for kind, identifier in list(releases)[:3]:
+        base = f"{archive.base}/{kind}/{identifier}/front"
+        if cover := download_versions(archive, [base, base + "-1200", base + "-500"]):
+            return cover
+    return None
+
+
+def yandex_cover(album, artist, title, headers):
+    api = Client("https://api.music.yandex.net", headers=headers)
+    kind = "album" if album else "track"
+    results = api.json("GET", "/search", params={
+        "text": f"{artist} {album or title}", "type": kind, "page": 0,
+    }, timeout=8)["result"].get(kind + "s") or {}
+    urls = set()
+    for item in results.get("results", []):
+        if words(item["title"]) != words(album or title):
+            continue
+        if not any(words(entry["name"]) == words(artist) for entry in item.get("artists", [])):
+            continue
+        uri = item.get("coverUri") or ""
+        if re.fullmatch(r"avatars\.yandex\.net/get-music-content/[\w./-]+/%%", uri):
+            urls.add("https://" + uri[:-2])
+    if len(urls) == 1:
+        base = urls.pop()
+        return download_versions(api, [base + "orig", base + "2000x2000", base + "1000x1000"])
+
+
+def bandcamp_cover(album, artist, title, headers):
+    # Only use a canonical album page when both credits match its metadata.
+    host = re.sub("[^a-z0-9]", "", artist.lower())
+    slug = "-".join(words(album))
+    if not slug or not host or len(host) > 63:
+        return None
+    api = Client(f"https://{host}.bandcamp.com", headers=headers)
+    with api.session.get(f"{api.base}/album/{slug}", stream=True, timeout=8,
+                         allow_redirects=False) as response:
+        if response.status_code != 200:
+            return None
+        head = bytearray()
+        for chunk in response.iter_content(chunk_size=16384):
+            head.extend(chunk)
+            if b"</head>" in chunk or len(head) >= 512 * 1024:
+                break
+    tags = dict(re.findall(r'<meta\s+property="og:(title|image)"\s+content="([^"]+)"',
+                           head.decode("utf-8", errors="replace")))
+    if words(unescape(tags.get("title", ""))) != words(f"{album}, by {artist}"):
+        return None
+    match = re.fullmatch(r"(https://f\d+\.bcbits\.com/img/a\d+_)\d+\.jpg", tags.get("image", ""))
+    if match:
+        return download_versions(api, [match[1] + suffix for suffix in ("0.jpg", "10.jpg", "16.jpg")])
+
+
+_cover_cache = CoverCache()
+_cover_pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="artwork")
+
+
+def lookup_cover(album, artist, title, contact, reference=None, matched_song=None):
+    if not artist or not (album or title):
+        return reference
+    key = (artist.casefold(), bool(album), (album or title).casefold())
+    covers = _cover_cache.get(key)
+    if covers is None:
+        headers = {"User-Agent": f"SoulSearch/0.1 ({contact})"}
+        providers = [archive_cover, yandex_cover]
+        if title:
+            providers.append(vocadb_cover)
+            if not matched_song:
+                providers.append(itunes_cover)
+        if album:
+            providers.append(bandcamp_cover)
+        jobs = [_cover_pool.submit(provider, album, artist, title, headers) for provider in providers]
+        if matched_song:
+            api = Client("https://itunes.apple.com", headers=headers)
+            jobs.append(_cover_pool.submit(itunes_picture, api, matched_song))
+        done, pending = wait(jobs, timeout=15)
+        for job in pending:
+            job.cancel()
+        covers = []
+        for job in jobs:
+            if job in done:
+                try:
+                    if cover := job.result():
+                        covers.append(cover)
+                except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
+                    LOG.info("Artwork provider unavailable")
+        _cover_cache.put(key, covers)
+    return best_cover(reference, *covers)
 
 
 def cover_track(path):
@@ -357,12 +427,22 @@ def front_pictures(track):
 def embed_cover(track, mime, data):
     picture = Picture()
     picture.type, picture.mime, picture.data = 3, mime, data
+    picture.width, picture.height = signature((mime, data))[0]
+    picture.depth = 24
     if isinstance(track, FLAC):
+        previous = track.pictures
+        track.clear_pictures()
         track.add_picture(picture)
+        for other in previous:
+            if other.type != 3:
+                track.add_picture(other)
     else:
         if track.tags is None:
             track.add_tags()
         if isinstance(track.tags, ID3):
+            for frame in track.tags.getall("APIC"):
+                if frame.type == 3:
+                    del track.tags[frame.HashKey]
             # APIC frames are keyed by description, so preserve frames for other artwork.
             description = "Cover"
             while "APIC:" + description in track.tags:
@@ -370,13 +450,23 @@ def embed_cover(track, mime, data):
             track.tags.add(APIC(mime=mime, type=3, desc=description, data=data))
         elif isinstance(track, MP4):
             image_format = MP4Cover.FORMAT_JPEG if mime == "image/jpeg" else MP4Cover.FORMAT_PNG
-            track["covr"] = [MP4Cover(data, imageformat=image_format)]
+            track["covr"] = [MP4Cover(data, imageformat=image_format), *track.get("covr", [])[1:]]
         elif isinstance(track.tags, APEv2):
             name = b"cover.jpg" if mime == "image/jpeg" else b"cover.png"
             track["Cover Art (Front)"] = name + b"\0" + data
         elif isinstance(track, OggFileType):
-            track["metadata_block_picture"] = [*track.get("metadata_block_picture", []),
-                                               b64encode(picture.write()).decode("ascii")]
+            pictures = [b64encode(picture.write()).decode("ascii")]
+            for encoded in track.get("metadata_block_picture", []):
+                try:
+                    if Picture(b64decode(encoded)).type == 3:
+                        continue
+                except TAG_ERRORS:
+                    pass
+                pictures.append(encoded)
+            track["metadata_block_picture"] = pictures
+            for key in ("coverart", "coverartmime"):
+                if key in track:
+                    del track[key]
     track.save()
 
 
@@ -405,7 +495,7 @@ def cover_identity(track, remote_path, album_download):
     return clean_name(album), artist_name(artist or ""), split_credit(tagged_title)[0] or title
 
 
-def repair_flac(track, contact, needs_cover):
+def repair_flac(track, contact):
     identifiers = ("musicbrainz_albumid", "catalog number", "catalognumber", "barcode")
     if not track.tags or any(key in track.tags for key in identifiers):
         return None
@@ -431,13 +521,12 @@ def repair_flac(track, contact, needs_cover):
         if value and not track.get(key):
             track[key] = str(value)
     track.save()
-    if needs_cover:
-        return itunes_picture(api, song)
+    return song
 
 
 def artwork(files, folder, contact, remote_path, fetch_neighbor=None, on_normalized=None):
     tracks = {}
-    missing = []
+    originals = {}
     embedded = None
     for file in files:
         if file.suffix.lower() in {".jpg", ".jpeg", ".png", ".cue", ".log"}:
@@ -448,48 +537,54 @@ def artwork(files, folder, contact, remote_path, fetch_neighbor=None, on_normali
                 continue
             tracks[file] = track
             pictures = list(front_pictures(track))
-            if not pictures:
-                missing.append(track)
-            elif embedded is None and folder:
-                embedded = next((cover for data in pictures if (cover := image_cover(data))), None)
+            current = best_cover(None, *(image_cover(data) for data in pictures))
+            if pictures and not current:
+                # An unsupported or oversized picture is not an invitation to overwrite it.
+                continue
+            originals[file] = current
+            embedded = best_cover(embedded, current)
         except TAG_ERRORS:
             LOG.info("Unable to read artwork tags")
-    matched_cover = None
+    matched_song = None
     if not folder and len(tracks) == 1:
         track = next(iter(tracks.values()))
         if isinstance(track, FLAC):
             try:
                 if on_normalized and track.get("normalized"):
                     on_normalized()
-                matched_cover = repair_flac(track, contact, bool(missing))
+                matched_song = repair_flac(track, contact)
             except (requests.RequestException, KeyError, *TAG_ERRORS):
                 LOG.info("Unable to complete FLAC metadata")
-    if not missing:
+    if not originals:
         return
-
     local_cover = nearby_cover(files)
-    cover = local_cover or embedded or matched_cover
-    try:
-        if not cover and fetch_neighbor:
+    cover = best_cover(embedded, local_cover)
+    if not cover and fetch_neighbor:
+        try:
             cover = fetch_neighbor()
-        if not cover:
-            identities = [cover_identity(track, remote_path.parent / file.name if folder else remote_path, bool(folder))
-                          for file, track in tracks.items()]
-            identity = next((entry for entry in identities if entry[0] and entry[1]), None)
-            identity = identity or next((entry for entry in identities if entry[1]), None)
-            if identity:
-                album, artist, title = identity
-                if not folder and words(album) == words(artist):
-                    album = ""
-                cover = lookup_cover(album, artist, title, contact)
+        except (requests.RequestException, KeyError, *TAG_ERRORS):
+            LOG.info("Peer artwork unavailable")
+    try:
+        identities = [cover_identity(track, remote_path.parent / file.name if folder else remote_path, bool(folder))
+                      for file, track in tracks.items()]
+        identity = next((entry for entry in identities if entry[0] and entry[1]), None)
+        identity = identity or next((entry for entry in identities if entry[1]), None)
+        if identity:
+            album, artist, title = identity
+            if not folder and words(album) == words(artist):
+                album = ""
+            candidate = lookup_cover(album, artist, title, contact, reference=cover, matched_song=matched_song)
+            cover = best_cover(cover, candidate)
     except (requests.RequestException, KeyError, *TAG_ERRORS):
         LOG.info("Artwork lookup was unavailable")
     if not cover:
         return
     mime, data = cover
-    for track in missing:
+    for file, current in originals.items():
+        if best_cover(current, cover) == current:
+            continue
         try:
-            embed_cover(track, mime, data)
+            embed_cover(tracks[file], mime, data)
         except TAG_ERRORS:
             LOG.info("Unable to embed artwork")
     if folder and not local_cover:
