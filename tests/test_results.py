@@ -52,7 +52,7 @@ class FormattingTests(unittest.TestCase):
         page = Results("key", [item], False).page(0)
         self.assertEqual(page["parse_mode"], "HTML")
         self.assertIn("<b>1. Song &lt;Live&gt;</b>\nA &amp; B\n"
-                      "<code>FLAC · 24-bit · 44.1 kHz · 3:57</code>\n2 MiB · 1 MiB/s", page["text"])
+                      "<code>FLAC | 24-bit | 44.1 kHz | 3:57</code>\n2 MiB | 1 MiB/s", page["text"])
 
     def test_tags_are_normalized_without_writing_to_the_file(self):
         path = PureWindowsPath("song.flac")

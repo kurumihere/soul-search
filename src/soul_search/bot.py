@@ -133,7 +133,7 @@ class Results:
                 transfer.append(tr("queue", count=queue) if queue else tr("queued"))
             transfer.append(rate)
             lines.append(f"<b>{position}. {escape(title, quote=False)}</b>\n{escape(artist, quote=False)}\n"
-                         f"<code>{escape(' · '.join(details))}</code>\n{escape(' · '.join(transfer))}")
+                         f"<code>{escape(' | '.join(details))}</code>\n{escape(' | '.join(transfer))}")
             choices.append({"text": str(position), "callback_data": f"{self.key}:{number}"})
         buttons.extend(choices[offset:offset + 4] for offset in range(0, len(choices), 4))
         nav = []
@@ -266,7 +266,7 @@ class Bot:
             ))
             options["force_document"] = False
             if tags["specs"]:
-                specs = " · ".join([codec[1:].upper(), *tags["specs"]])
+                specs = " | ".join([codec[1:].upper(), *tags["specs"]])
                 options["caption"] = f"<code>{escape(specs)}</code>"
                 options["parse_mode"] = "html"
             if codec == ".flac":
