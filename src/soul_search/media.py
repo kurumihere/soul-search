@@ -44,14 +44,21 @@ def track_title(value):
     return title.strip() or value
 
 
-def track_identity(path):
-    title = track_title(path.stem)
-    segments = [part.strip() for part in display_title(title).split(" - ") if part.strip()]
+def artist_folders(path):
     folders = [display_title(part).strip() for part in path.parent.parts
                if part and not part.startswith("@@") and part != path.anchor]
     folders = [part for part in folders
                if not re.match(r"^(?:music(?:share| library)?|audio|downloads|shares?|flac|mp3|cd\s*\d+|disc\s*\d+)\b",
                                part, re.IGNORECASE)]
+    return folders
+
+
+def source_identity(path):
+    return parse_identity(track_title(path.stem), artist_folders(path))
+
+
+def parse_identity(title, folders):
+    segments = [part.strip() for part in title.split(" - ") if part.strip()]
     if len(segments) >= 2:
         artist = segments[0]
         # Artist - Album - 02 - Track is common in ripped collections.
@@ -59,15 +66,58 @@ def track_identity(path):
         if len(segments) >= 4 and segments[-2].isdigit():
             index = len(segments) - 1
         return " - ".join(segments[index:]), artist
+    return title, folder_artist(folders)
+
+
+def folder_artist(folders):
     if folders:
         release = folders[-1].split(" - ", 1)
         if len(release) == 2 and not re.fullmatch(r"(?:19|20)\d\d", release[0]):
-            return title, release[0]
+            return release[0]
         if len(folders) >= 2:
-            return title, folders[-2]
+            return folders[-2]
         if not re.search(r"\b(?:19|20)\d\d\b", folders[0]):
-            return title, folders[0]
-    return title, None
+            return folders[0]
+    return None
+
+
+def clean_name(value):
+    return " ".join(display_title(value).replace("_", " ").split())
+
+
+def artist_name(value):
+    name = clean_name(value)
+    return re.sub(r"^\[([^\[\]]+)\]$", r"\1", name).strip()
+
+
+def split_credit(value):
+    # A numbered filename can place the performer before the track title.
+    name = clean_name(value)
+    numbered = re.sub(r"^(?:\(\d{1,3}\)|\[\d{1,3}\])\s*[-.:]?\s*", "", name)
+    title = track_title(numbered) if numbered == name else numbered
+    credit = re.fullmatch(r"\[([^\[\]]+)\]\s+(.+)", title)
+    if credit and title != name:
+        return credit[2], credit[1].strip()
+    return title or name, None
+
+
+def track_identity(path, *, for_cover=False):
+    title, credit = split_credit(path.stem)
+    folders = [clean_name(part) for part in artist_folders(path)]
+    if credit:
+        # Keep directory credits separate from the performer for album lookups.
+        artist = artist_name(folder_artist(folders) or "")
+        lone_album = len(folders) == 1 and not folders[0].startswith("[") and " - " not in folders[0]
+        if not artist or artist.casefold() == "tlmc" or lone_album:
+            artist = credit
+        elif not for_cover and words(credit) != words(artist):
+            artist = f"{artist} / {credit}"
+    else:
+        title, artist = parse_identity(title, folders)
+        artist = artist_name(artist or "")
+        if artist.casefold() == "tlmc":
+            artist = ""
+    return title, artist or None
 
 
 def audio_specs(file):
@@ -324,15 +374,19 @@ def cover_identity(track, remote_path, album_download):
         values = track.get(mp4 if isinstance(track, MP4) else vorbis, [])
         return values[0].strip() if values else ""
 
-    title, artist = track_identity(remote_path)
+    title, artist = track_identity(remote_path, for_cover=True)
     album = tag("album", "TALB", "\u00a9alb")
-    artist = tag("albumartist", "TPE2", "aART") or tag("artist", "TPE1", "\u00a9ART") or artist
+    for value in (tag("albumartist", "TPE2", "aART"), tag("artist", "TPE1", "\u00a9ART")):
+        if value and artist_name(value).casefold() != "tlmc":
+            artist = value
+            break
     if not album and album_download:
         album = remote_path.parent.name
         prefix, separator, name = album.partition(" - ")
         if separator and words(prefix) == words(artist or ""):
             album = name
-    return album, artist, tag("title", "TIT2", "\u00a9nam") or title
+    tagged_title = tag("title", "TIT2", "\u00a9nam")
+    return clean_name(album), artist_name(artist or ""), split_credit(tagged_title)[0] or title
 
 
 def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
@@ -429,7 +483,9 @@ def audio_metadata(path, identity=None):
                 if values:
                     value = " / ".join(values).strip()
                     if value:
-                        fields[field] = display_title(value)[:256]
+                        name = split_credit(value)[0] if field == "title" else artist_name(value)
+                        if name and (field == "title" or name.casefold() != "tlmc"):
+                            fields[field] = name[:256]
     except (OSError, MutagenError):
         LOG.info("Unable to read audio metadata")
     return fields

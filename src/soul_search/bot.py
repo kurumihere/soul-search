@@ -9,6 +9,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 from traceback import walk_tb
 from zipfile import ZIP_STORED, ZipFile
@@ -18,7 +19,7 @@ from telethon import TelegramClient
 from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename, PeerUser
 
 from .http_client import Client
-from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thumbnail, cover_priority,
+from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thumbnail, clean_name, cover_priority,
                    display_title, nearby_cover, safe_title, track_identity, words)
 from .messages import byte_units, language, locale_for, translate as tr
 from .settings import ChatSettings, SettingsStore
@@ -107,11 +108,11 @@ class Results:
         heading = tr("results", count=len(matching), page=index + 1, total=pages)
         if self.preferred not in self.formats():
             heading += "\n" + tr("preferred_unavailable", name=self.preferred.upper())
-        lines = [heading]
+        lines = [escape(heading)]
         choices = []
         for position, (number, item) in enumerate(matching[start:start + PAGE_SIZE], start + 1):
             track, artist = track_identity(item.path)
-            title = display_title(item.path.parent.name) if self.album else track
+            title = clean_name(item.path.parent.name) if self.album else track
             title = " ".join(title.split())
             if len(title) > 180:
                 title = title[:179] + "…"
@@ -127,11 +128,12 @@ class Results:
                 if seconds := item.file.get("length"):
                     minutes, seconds = divmod(seconds, 60)
                     details.append(f"{minutes}:{seconds:02d}")
-            details.append(size)
+            transfer = [size]
             if not item.peer.get("hasFreeUploadSlot"):
-                details.append(tr("queue", count=queue) if queue else tr("queued"))
-            details.append(rate)
-            lines.append(f"{position}. {title}\n{artist}\n" + " | ".join(details))
+                transfer.append(tr("queue", count=queue) if queue else tr("queued"))
+            transfer.append(rate)
+            lines.append(f"<b>{position}. {escape(title, quote=False)}</b>\n{escape(artist, quote=False)}\n"
+                         f"<code>{escape(' · '.join(details))}</code>\n{escape(' · '.join(transfer))}")
             choices.append({"text": str(position), "callback_data": f"{self.key}:{number}"})
         buttons.extend(choices[offset:offset + 4] for offset in range(0, len(choices), 4))
         nav = []
@@ -144,6 +146,7 @@ class Results:
         buttons.append([{"text": tr("settings"), "callback_data": "settings:open"}])
         return {
             "text": "\n\n".join(lines),
+            "parse_mode": "HTML",
             "reply_markup": {"inline_keyboard": buttons},
         }
 
@@ -263,7 +266,9 @@ class Bot:
             ))
             options["force_document"] = False
             if tags["specs"]:
-                options["caption"] = " | ".join([codec[1:].upper(), *tags["specs"]])
+                specs = " · ".join([codec[1:].upper(), *tags["specs"]])
+                options["caption"] = f"<code>{escape(specs)}</code>"
+                options["parse_mode"] = "html"
             if codec == ".flac":
                 options["mime_type"] = "audio/flac"
             if thumbnail := audio_thumbnail(path):

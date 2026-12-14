@@ -12,7 +12,7 @@ from urllib.parse import quote
 import requests
 
 from .http_client import Client
-from .media import track_identity, words
+from .media import source_identity, words
 
 LOG = logging.getLogger("soul-search")
 
@@ -81,7 +81,7 @@ class Candidate:
 
 
 def alternate_sources(selected, candidates):
-    title, artist = track_identity(selected.path)
+    title, artist = source_identity(selected.path)
     if not artist:
         return [selected]
     identity = tuple("".join(words(part)) for part in (title, artist))
@@ -92,7 +92,7 @@ def alternate_sources(selected, candidates):
         peer = candidate.peer["username"]
         if peer in peers or extension(candidate.file) != extension(selected.file):
             continue
-        other_title, other_artist = track_identity(candidate.path)
+        other_title, other_artist = source_identity(candidate.path)
         if not other_artist or identity != tuple("".join(words(part)) for part in (other_title, other_artist)):
             continue
         other_duration = candidate.file.get("length")
@@ -141,7 +141,7 @@ def rank(responses, query, album):
         matches.extend(folders.values())
 
     def score(item):
-        title = item.path.parent.name if album else track_identity(item.path)[0]
+        title = item.path.parent.name if album else source_identity(item.path)[0]
         title_words = words(title)
         title_match = match_quality(title_terms, title_words) if title_terms else 0
         whole_title = bool(title_match and (
@@ -260,7 +260,7 @@ class Soulseek(Client):
                 queries = [pending for pending in queries if " " in pending]
             if len(artist_terms) == 1 and not expanded_artist:
                 for item in results:
-                    _, artist = track_identity(item.path)
+                    _, artist = source_identity(item.path)
                     expanded = words(artist or "")
                     if len(expanded) > 1 and "".join(expanded) == artist_terms[0]:
                         queries.insert(0, " ".join(expanded + title_terms))
