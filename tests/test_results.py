@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from soul_search.bot import Results
 from soul_search.media import audio_metadata, cover_identity, track_identity
-from soul_search.soulseek import Candidate, rank
+from soul_search.soulseek import Candidate, rank, source_key
 
 
 class QualityTests(unittest.TestCase):
@@ -65,3 +65,11 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(fields["performer"], "Foreground Eclipse")
         self.assertEqual(cover_identity(track, path, False), ("Album Name", "Foreground Eclipse", fields["title"]))
         track.save.assert_not_called()
+
+    def test_known_normalized_copy_follows_other_lossless_sources(self):
+        peers = [{"username": str(depth), "files": [
+            {"filename": "Artist - Song.flac", "size": depth, "bitDepth": depth}]}
+                 for depth in (16, 24)]
+        best, other = rank(peers, "Artist - Song", False)
+        self.assertEqual(best.file["bitDepth"], 24)
+        self.assertEqual(rank(peers, "Artist - Song", False, {source_key(best)}), [other, best])

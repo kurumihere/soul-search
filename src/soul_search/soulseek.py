@@ -3,6 +3,7 @@ import re
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -108,7 +109,11 @@ def alternate_sources(selected, candidates):
     return sources
 
 
-def rank(responses, query, album):
+def source_key(item):
+    return item.peer.get("username"), item.path, item.file["size"]
+
+
+def rank(responses, query, album, normalized=()):
     terms = tuple(dict.fromkeys(words(query)))
     keyword_set = set(terms)
     _, *requested = re.split(r"\s+(?:-+|[–—])\s+", query, maxsplit=1)
@@ -151,7 +156,9 @@ def rank(responses, query, album):
         suffix_hits = next((index for index, term in enumerate(reversed(terms)) if term not in title_keywords),
                            len(terms))
         match_path = item.path.parent if album else item.path.with_suffix("")
-        return (*audio_quality(item.file), title_match, whole_title, suffix_hits, quality(match_path),
+        lossless, *specs = audio_quality(item.file)
+        preferred = album or source_key(item) not in normalized
+        return (lossless, preferred, *specs, title_match, whole_title, suffix_hits, quality(match_path),
                 title_hits, *peer_order(item.peer))
     return sorted(matches, key=score, reverse=True)
 
@@ -197,6 +204,7 @@ class Soulseek(Client):
         super().__init__(base, headers)
         # slskd accepts only one batch submission at a time.
         self.enqueue_lock = threading.Lock()
+        self.normalized = deque(maxlen=1024)
 
     def online(self):
         return self.json("GET", "/server")["isLoggedIn"]
@@ -252,7 +260,7 @@ class Soulseek(Client):
                 for file in peer.get("files") or []:
                     entry["files"][file["filename"]] = file
             responses = [{**peer, "files": peer["files"].values()} for peer in peers.values()]
-            results = rank(responses, query, album)
+            results = rank(responses, query, album, set(self.normalized))
             if len({item.peer["username"] for item in results}) >= 3:
                 break
             if results and len(title_terms) > 1:

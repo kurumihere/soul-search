@@ -24,7 +24,7 @@ from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thu
 from .messages import byte_units, language, locale_for, translate as tr
 from .settings import ChatSettings, SettingsStore
 from .soulseek import (FORMATS, Candidate, Soulseek, SoulseekOffline, SoulseekSearchError,
-                      TransferCancelled, TransferControl, alternate_sources, extension)
+                      TransferCancelled, TransferControl, alternate_sources, extension, source_key)
 
 ROOT = Path("/downloads")
 TELEGRAM_UPLOAD_LIMIT = 1_990_000_000
@@ -467,7 +467,8 @@ class Bot:
                 JOB_STAGE.set("prepare files")
                 update(tr("preparing"))
                 artwork(completed, job if album else None, self.contact, item.path,
-                        None if album else lambda: self.fetch_neighbor(item, work, control))
+                        None if album else lambda: self.fetch_neighbor(item, work, control),
+                        on_normalized=lambda: self.soulseek.normalized.append(source_key(item)))
                 control.check()
                 if album:
                     output = work / (safe_title(item.path.parent.name) + ".zip")

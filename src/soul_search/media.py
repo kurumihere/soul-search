@@ -435,7 +435,7 @@ def repair_flac(track, contact, needs_cover):
         return itunes_picture(api, song)
 
 
-def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
+def artwork(files, folder, contact, remote_path, fetch_neighbor=None, on_normalized=None):
     tracks = {}
     missing = []
     embedded = None
@@ -459,6 +459,8 @@ def artwork(files, folder, contact, remote_path, fetch_neighbor=None):
         track = next(iter(tracks.values()))
         if isinstance(track, FLAC):
             try:
+                if on_normalized and track.get("normalized"):
+                    on_normalized()
                 matched_cover = repair_flac(track, contact, bool(missing))
             except (requests.RequestException, KeyError, *TAG_ERRORS):
                 LOG.info("Unable to complete FLAC metadata")
