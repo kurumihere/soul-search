@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     name: Check deployment scripts and workflows
@@ -31,9 +35,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/actionlint"
 
-  tests:
-    name: Python tests
-    runs-on: ubuntu-latest
+  quality:
+    name: Code quality
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,9 +47,119 @@ jobs:
         with:
           python-version: '3.15'
           cache: pip
-      - name: Install dependencies
-        run: python -m pip install -r requirements.txt
-      - name: Run tests
-        env:
-          PYTHONPATH: src
-        run: python -m unittest discover -s tests -v
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - run: ruff format --check src tests ci
+      - run: ruff check --output-format github src tests ci
+      - run: npx --yes pyright@1.1.414 --pythonpath "$(command -v python)"
+
+  tests:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.14', '3.15']
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Unit and local HTTP integration tests
+        run: |
+          set -o pipefail
+          coverage run ci/tests.py 2>&1 | tee tests.log
+      - name: Report coverage
+        if: ${{ !cancelled() }}
+        run: |
+          coverage xml
+          coverage report | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: tests-${{ matrix.python }}
+          path: |
+            tests.log
+            coverage.xml
+          retention-days: 7
+
+  search:
+    name: Search evaluation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Check out comparison revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Compare ranking on fixed inputs
+        run: |
+          PYTHONPATH=baseline/src python ci/search.py > "$RUNNER_TEMP/previous.json"
+          PYTHONPATH=src python ci/search.py "$RUNNER_TEMP/previous.json" >> "$GITHUB_STEP_SUMMARY"
+
+  images:
+    name: Build deployment images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          pull: true
+          load: true
+          tags: soul-search-bot:${{ github.sha }}
+          build-args: REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=bot
+          cache-to: type=gha,scope=bot,mode=max
+      - name: Smoke test and export images
+        shell: bash
+        run: |
+          bot="soul-search-bot:$GITHUB_SHA"
+          api="soul-search-telegram-api:$GITHUB_SHA"
+          docker run --rm "$bot" python -c 'import soul_search.bot, soul_search.health'
+          docker build --pull -t "$api" -f telegram-api/Dockerfile .
+          docker save "$bot" | gzip -1 > bot.tar.gz
+          docker save "$bot" "$api" | gzip -1 > all.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bot
+          path: bot.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-all
+          path: all.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14

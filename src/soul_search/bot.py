@@ -704,6 +704,7 @@ class Bot:
 
     def run(self):
         self.contact = "https://t.me/" + self.bot_info()["username"]
+        LOG.info("Bot revision %s", os.getenv("BUILD_REVISION", "local"))
         LAST_POLL.unlink(missing_ok=True)
         offset = None
         active = {}
