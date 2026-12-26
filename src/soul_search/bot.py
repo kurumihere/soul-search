@@ -19,6 +19,7 @@ import requests
 from telethon import TelegramClient
 from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename, PeerUser
 
+from .health import LAST_POLL
 from .http_client import Client
 from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thumbnail, clean_name, cover_priority,
                    display_title, nearby_cover, safe_title, track_identity, words)
@@ -612,7 +613,7 @@ class Bot:
                     raise
                 time.sleep(2)
         self.contact = "https://t.me/" + info["username"]
-        LOG.info("Listening for private messages")
+        LAST_POLL.unlink(missing_ok=True)
         offset = None
         active = {}
         with ThreadPoolExecutor(max_workers=MAX_ACTIVE_CHATS) as pool:
@@ -622,6 +623,7 @@ class Bot:
                     updates = self.updates.json("GET", "/getUpdates", timeout=40,
                         params={"offset": offset, "timeout": 25,
                                 "allowed_updates": '["message","callback_query"]'})
+                    LAST_POLL.touch()
                     for update in updates["result"]:
                         offset = update["update_id"] + 1
                         callback = update.get("callback_query")
