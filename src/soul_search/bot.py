@@ -25,7 +25,7 @@ from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thu
 from .messages import byte_units, language, locale_for, translate as tr
 from .settings import ChatSettings, SettingsStore
 from .soulseek import (FORMATS, Candidate, Soulseek, SoulseekOffline, SoulseekSearchError,
-                      TransferCancelled, TransferControl, alternate_sources, extension, source_key)
+                      TransferCancelled, TransferControl, alternate_sources, extension, searchable, source_key)
 
 ROOT = Path("/downloads")
 TELEGRAM_UPLOAD_LIMIT = 1_990_000_000
@@ -384,10 +384,15 @@ class Bot:
         if text == "/help":
             self.send(chat_id, tr("help"))
             return
-        album = text.startswith("/album ")
-        query = text.removeprefix("/album ").strip()
-        if not words(query) or query.startswith("/") or len(query) > 160:
+        query = text.strip()
+        album = query.split(maxsplit=1)[:1] == ["/album"]
+        if album:
+            query = query.removeprefix("/album").strip()
+        if not query or query.startswith("/") or len(query) > 160:
             self.send(chat_id, tr("invalid_query"))
+            return
+        if not searchable(words(query)):
+            self.send(chat_id, tr("short_query"))
             return
         JOB_STAGE.set("show search progress")
         self.send(chat_id, tr("searching"))

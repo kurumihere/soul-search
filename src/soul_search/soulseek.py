@@ -55,6 +55,10 @@ def match_quality(terms, path_words):
     return quality
 
 
+def searchable(terms):
+    return any(len(term) >= 2 for term in terms)
+
+
 def extension(file):
     return PureWindowsPath(file["filename"]).suffix.lower()
 
@@ -221,7 +225,7 @@ class Soulseek(Client):
 
     def search(self, query, album):
         terms = words(query)
-        if not terms:
+        if not searchable(terms):
             return []
         queries = [" ".join(terms)]
         anchors = [term for term in terms if len(term) >= 4]
@@ -238,7 +242,8 @@ class Soulseek(Client):
                 artist = artist_terms[0]
                 suffix = artist[-(len(artist) // 2):]
                 queries.insert(1, " ".join(["*" + suffix, *title_terms]))
-            queries.append(title_query)
+            if searchable(title_terms):
+                queries.append(title_query)
         peers = {}
         results = []
         attempted = set()

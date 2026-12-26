@@ -43,6 +43,7 @@
   "reconnect_failed": "Couldn’t connect to Soulseek. Check whether another client is using the same account, then retry /reconnect.",
   "help": "Send “Artist - Track” to find a song or “/album Artist - Album” to download an album as a ZIP.",
   "invalid_query": "Enter an artist and track name, or use /album Artist - Album.",
+  "short_query": "Enter at least one word with two or more characters.",
   "searching": "Searching Soulseek…",
   "no_results": "No matching results. Try a more specific query.",
   "expired": "These results have expired. Start a new search.",
