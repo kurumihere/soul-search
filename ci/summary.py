@@ -45,7 +45,7 @@ def render(root, jobs, artifacts):
                 issues.append(f"{job_name}: no tests executed")
             for name in names:
                 issues.append(f"{job_name}: {name}")
-        except OSError, KeyError, ValueError, IndexError, ElementTree.ParseError:
+        except (OSError, KeyError, ValueError, IndexError, ElementTree.ParseError):
             passed = failed = skipped = coverage = "n/a"
             issues.append(f"{job_name}: report unavailable, check the job log")
         for step in job.get("steps", []):
