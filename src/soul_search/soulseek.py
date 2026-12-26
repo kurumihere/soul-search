@@ -120,8 +120,9 @@ def source_key(item):
 def rank(responses, query, album, normalized=()):
     terms = tuple(dict.fromkeys(words(query)))
     keyword_set = set(terms)
-    _, *requested = re.split(r"\s+(?:-+|[–—])\s+", query, maxsplit=1)
+    artist, *requested = re.split(r"\s+(?:-+|[–—])\s+", query, maxsplit=1)
     title_terms = tuple(words(requested[0])) if requested else ()
+    artist_words = words(artist) if requested else []
 
     @lru_cache(maxsize=2500)
     def quality(path):
@@ -150,11 +151,17 @@ def rank(responses, query, album, normalized=()):
         matches.extend(folders.values())
 
     def score(item):
-        title = item.path.parent.name if album else source_identity(item.path)[0]
+        if album:
+            title = item.path.parent.name
+            performer = item.path.parent.parent.name
+            if requested and " - " in title:
+                performer, title = title.split(" - ", 1)
+        else:
+            title, performer = source_identity(item.path)
+        exact_artist = bool(artist_words and "".join(artist_words) == "".join(words(performer or "")))
         title_words = words(title)
         title_match = match_quality(title_terms, title_words) if title_terms else 0
-        whole_title = bool(title_match and (
-            len(title_terms) == len(title_words) or "".join(title_terms) == "".join(title_words)))
+        whole_title = "".join(title_terms or terms) == "".join(title_words)
         title_keywords = set(title_words)
         title_hits = len(keyword_set.intersection(title_keywords))
         suffix_hits = next((index for index, term in enumerate(reversed(terms)) if term not in title_keywords),
@@ -162,8 +169,8 @@ def rank(responses, query, album, normalized=()):
         match_path = item.path.parent if album else item.path.with_suffix("")
         lossless, *specs = audio_quality(item.file)
         preferred = album or source_key(item) not in normalized
-        return (lossless, preferred, *specs, title_match, whole_title, suffix_hits, quality(match_path),
-                title_hits, *peer_order(item.peer))
+        return (quality(match_path), whole_title, exact_artist, title_match, suffix_hits, title_hits,
+                lossless, preferred, *specs, *peer_order(item.peer))
     return sorted(matches, key=score, reverse=True)
 
 

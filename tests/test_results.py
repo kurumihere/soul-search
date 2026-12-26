@@ -94,3 +94,11 @@ class CacheTests(unittest.TestCase):
         clock.return_value = 21
         cache.expire()
         self.assertFalse(cache.entries)
+
+
+class RelevanceTests(unittest.TestCase):
+    def test_exact_recording_beats_lossless_remix_and_wrong_artist(self):
+        exact = {"filename": "Artist - Song.mp3", "size": 1}
+        files = [{"filename": "Artist - Song (Remix).flac", "size": 2},
+                 {"filename": r"Artist\Other - Song.flac", "size": 2}, exact]
+        self.assertEqual(rank([{"files": files}], "Artist - Song", False)[0].file, exact)
