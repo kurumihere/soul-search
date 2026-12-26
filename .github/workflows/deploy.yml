@@ -70,4 +70,4 @@ jobs:
           } > "$RUNNER_TEMP/deploy-ssh/config"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/deploy-ssh/known_hosts"
       - name: Deploy bot
-        run: ssh -F "$RUNNER_TEMP/deploy-ssh/config" production "$GITHUB_SHA" </dev/null
+        run: ssh -o HostName=kurumi.world -F "$RUNNER_TEMP/deploy-ssh/config" production "$GITHUB_SHA" </dev/null
