@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   lint:
-    name: Check deployment scripts and workflows
+    name: Deployment Checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -36,7 +36,7 @@ jobs:
           "$RUNNER_TEMP/actionlint"
 
   quality:
-    name: Code quality
+    name: Code Quality
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -57,7 +57,7 @@ jobs:
       - run: npx --yes pyright@1.1.414 --pythonpath "$(command -v python)"
 
   tests:
-    name: Python ${{ matrix.python }}
+    name: Tests (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -95,7 +95,7 @@ jobs:
           retention-days: 7
 
   search:
-    name: Search evaluation
+    name: Search Evaluation
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -120,7 +120,7 @@ jobs:
           PYTHONPATH=src python ci/search.py "$RUNNER_TEMP/previous.json" >> "$GITHUB_STEP_SUMMARY"
 
   images:
-    name: Build deployment images
+    name: Release Build
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
