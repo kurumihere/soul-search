@@ -379,11 +379,12 @@ class Bot:
             language.set(device_locale if value == "auto" else value)
         elif panel == "codec" and (value == "all" or f".{value}" in FORMATS):
             settings = ChatSettings(settings.locale, value)
-            if results := self.results.get(chat_id):
-                results.apply_preference(value)
         else:
             return None
         self.settings.save(chat_id, settings)
+        if panel == "codec" and (results := self.results.get(chat_id)):
+            results.apply_preference(value)
+            results.key = uuid.uuid4().hex
         return self.settings_menu(chat_id)
 
     def choose(self, chat_id, data, message_id, device_locale="en"):
@@ -401,6 +402,7 @@ class Bot:
             menu = results.format_menu()
         elif action.startswith("f") and action[1:] in results.formats():
             results.codec = action[1:]
+            results.key = uuid.uuid4().hex
             menu = results.page(0)
         elif action.startswith("p") and action[1:].isdigit():
             menu = results.page(int(action[1:]))
