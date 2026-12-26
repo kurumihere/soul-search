@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import threading
 import unittest
@@ -171,3 +172,30 @@ class TransferTests(unittest.TestCase):
         with ZipFile(BytesIO(self.uploaded[0][1])) as archive:
             self.assertEqual(archive.namelist(), ["01.flac", "02.flac", "cover.jpg"])
         self.assert_cleaned_up()
+
+
+class UploadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_during_upload_disconnects_without_publishing(self):
+        app = bot.Bot.__new__(bot.Bot)
+        app.token = "local"
+        client = AsyncMock()
+        app.mtproto_client = Mock(return_value=client)
+        control = bot.TransferControl()
+        stopped = asyncio.Event()
+
+        async def stalled(*args, **kwargs):
+            control.cancel()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        client.upload_file.side_effect = stalled
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.zip"
+            path.write_bytes(b"fixture")
+            with self.assertRaises(bot.TransferCancelled):
+                await asyncio.wait_for(app.deliver(1, path, Mock(), control), 3)
+        self.assertTrue(stopped.is_set())
+        client.send_file.assert_not_called()
+        client.disconnect.assert_awaited_once()
