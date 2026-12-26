@@ -399,7 +399,7 @@ class Bot:
         self.results.discard(chat_id)
         JOB_STAGE.set("search")
         candidates = [item for item in self.soulseek.search(query, album)
-                      if item.file["size"] <= MAX_JOB]
+                      if (item.album_size if album else item.file["size"]) <= MAX_JOB]
         JOB_STAGE.set("show results")
         if not candidates:
             self.send(chat_id, tr("no_results"))
@@ -487,7 +487,8 @@ class Bot:
                 job = work / str(uuid.uuid4())
                 try:
                     JOB_STAGE.set("select files")
-                    files = self.soulseek.selection(item, album, codec)
+                    selected_codec = extension(item.file)[1:] if album else codec
+                    files = self.soulseek.selection(item, album, selected_codec)
                     size = sum(f["size"] for f in files)
                     if size > min(MAX_JOB, self.upload_limit):
                         oversized = True

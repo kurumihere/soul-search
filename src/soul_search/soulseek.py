@@ -131,6 +131,7 @@ def rank(responses, query, album, normalized=()):
     matches = []
     for peer in responses:
         folders = {}
+        folder_tracks = {}
         for file in peer.get("files") or []:
             if not file.get("filename") or not file.get("size") or extension(file) not in FORMATS:
                 continue
@@ -141,6 +142,10 @@ def rank(responses, query, album, normalized=()):
             item = Candidate(peer, path, file)
             if album:
                 key = (path.parent, extension(file))
+                tracks = folder_tracks.setdefault(key, set())
+                if path in tracks:
+                    continue
+                tracks.add(path)
                 group = folders.get(key)
                 total = group.album_size if group else 0
                 if group is None or audio_quality(file) > audio_quality(group.file):
@@ -148,7 +153,7 @@ def rank(responses, query, album, normalized=()):
                 group.album_size = total + file["size"]
             else:
                 matches.append(item)
-        matches.extend(folders.values())
+        matches.extend(item for key, item in folders.items() if len(folder_tracks[key]) >= 2)
 
     def score(item):
         if album:

@@ -102,3 +102,12 @@ class RelevanceTests(unittest.TestCase):
         files = [{"filename": "Artist - Song (Remix).flac", "size": 2},
                  {"filename": r"Artist\Other - Song.flac", "size": 2}, exact]
         self.assertEqual(rank([{"files": files}], "Artist - Song", False)[0].file, exact)
+
+    def test_album_requires_distinct_tracks_in_one_format(self):
+        first = {"filename": r"Album\01.flac", "size": 1}
+        copy = {"filename": r"Album\01.mp3", "size": 2}
+        files = [first, first, copy]
+        self.assertEqual(rank([{"files": files}], "Album", True), [])
+        files.append({"filename": r"Album\02.flac", "size": 3})
+        album, = rank([{"files": files}], "Album", True)
+        self.assertEqual(album.album_size, 4)

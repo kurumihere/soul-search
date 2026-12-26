@@ -1,8 +1,10 @@
 import tempfile
 import threading
 import unittest
+from io import BytesIO
 from pathlib import Path, PureWindowsPath
 from unittest.mock import AsyncMock, Mock, patch
+from zipfile import ZipFile
 
 import requests
 
@@ -133,4 +135,25 @@ class TransferTests(unittest.TestCase):
         self.app.download(1, candidates, False)
         self.assertEqual(self.app.soulseek.selection.call_count, 4)
         self.app.send.assert_called_once_with(1, tr("download_failed"))
+        self.assert_cleaned_up()
+
+    @patch("soul_search.bot.artwork")
+    def test_best_album_archives_one_format_and_cover(self, artwork):
+        files = [{"filename": f"Album/{name}", "size": 1}
+                 for name in ("01.flac", "02.flac", "01.mp3", "02.mp3", "cover.jpg")]
+        item = Candidate({"username": "peer"}, PureWindowsPath(files[0]["filename"]), files[0])
+        client = self.app.soulseek
+        del client.selection
+        client.directory = Mock(return_value=files)
+
+        def download(source, selected, job, **kwargs):
+            job.mkdir()
+            for file in selected:
+                (job / Path(file["filename"]).name).write_bytes(b"x")
+            return list(job.iterdir())
+
+        client.download = download
+        self.app.download(1, [item], True)
+        with ZipFile(BytesIO(self.uploaded[0][1])) as archive:
+            self.assertEqual(archive.namelist(), ["01.flac", "02.flac", "cover.jpg"])
         self.assert_cleaned_up()
