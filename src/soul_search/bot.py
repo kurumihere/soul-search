@@ -476,9 +476,9 @@ class Bot:
                 if not album and item.file["size"] > self.upload_limit:
                     oversized = True
                     continue
-                tried.add(peer)
-                if len(tried) > 4:
+                if len(tried) >= 4:
                     break
+                tried.add(peer)
                 job = work / str(uuid.uuid4())
                 try:
                     JOB_STAGE.set("select files")

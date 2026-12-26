@@ -125,3 +125,12 @@ class TransferTests(unittest.TestCase):
         self.update.assert_called_with(tr("upload_failed"), final=True)
         self.app.send.assert_called_once_with(1, tr("job_failed"))
         self.assert_cleaned_up()
+
+    def test_fifth_peer_is_untried_after_four_failures(self):
+        item = self.candidates[0]
+        candidates = [Candidate({"username": str(i)}, item.path, item.file) for i in range(5)]
+        self.app.soulseek.selection.side_effect = ValueError("unavailable")
+        self.app.download(1, candidates, False)
+        self.assertEqual(self.app.soulseek.selection.call_count, 4)
+        self.app.send.assert_called_once_with(1, tr("download_failed"))
+        self.assert_cleaned_up()
