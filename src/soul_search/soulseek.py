@@ -287,19 +287,19 @@ class Soulseek(Client):
                 raise SoulseekOffline() from error
             raise
         route = f"/searches/{data['id']}"
-        state = data
-        for seconds, stop_on_timeout in ((30, True), (8, False)):
-            deadline = time.monotonic() + seconds
-            while not state.get("endedAt") and time.monotonic() < deadline:
-                time.sleep(1)
-                state = self.json("GET", route)
-            if state.get("endedAt"):
-                break
-            if stop_on_timeout and not state.get("isComplete"):
-                self.json("PUT", route)
-        if not state.get("endedAt"):
-            raise SoulseekSearchError("Search results were not finalized")
         try:
+            state = data
+            for seconds, stop_on_timeout in ((30, True), (8, False)):
+                deadline = time.monotonic() + seconds
+                while not state.get("endedAt") and time.monotonic() < deadline:
+                    time.sleep(1)
+                    state = self.json("GET", route)
+                if state.get("endedAt"):
+                    break
+                if stop_on_timeout and not state.get("isComplete"):
+                    self.json("PUT", route)
+            if not state.get("endedAt"):
+                raise SoulseekSearchError("Search results were not finalized")
             if not self.online():
                 raise SoulseekOffline()
             if "Errored" in state.get("state", ""):
