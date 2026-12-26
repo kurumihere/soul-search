@@ -2,6 +2,14 @@ name: Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Services to deploy (all includes Telegram API and slskd)
+        type: choice
+        default: bot
+        options:
+          - bot
+          - all
 
 permissions:
   contents: read
@@ -50,8 +58,32 @@ jobs:
     needs: check-ci
     runs-on: ubuntu-24.04
     environment: production
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      SCOPE: ${{ inputs.scope }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build deployment images
+        run: |
+          images=("soul-search-bot:$GITHUB_SHA")
+          docker build --pull -t "${images[0]}" .
+          docker run --rm "${images[0]}" python -c 'import soul_search.bot, soul_search.health'
+          if [[ $SCOPE == all ]]; then
+            images+=("soul-search-telegram-api:$GITHUB_SHA")
+            docker build --pull -t "${images[1]}" -f telegram-api/Dockerfile .
+          fi
+          docker save "${images[@]}" | gzip -1 > "$RUNNER_TEMP/$SCOPE.tar.gz"
+        shell: bash
+      - name: Record deployment artifact
+        id: images
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/${{ inputs.scope }}.tar.gz
+          archive: false
+          retention-days: 1
+          if-no-files-found: error
       - name: Configure deployment SSH
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -69,5 +101,8 @@ jobs:
             printf '%s\n' "$SSH_CONFIG"
           } > "$RUNNER_TEMP/deploy-ssh/config"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/deploy-ssh/known_hosts"
-      - name: Deploy bot
-        run: ssh -F "$RUNNER_TEMP/deploy-ssh/config" production "$GITHUB_SHA" </dev/null
+      - name: Deploy release
+        env:
+          ARTIFACT_ID: ${{ steps.images.outputs.artifact-id }}
+        run: |
+          ssh -F "$RUNNER_TEMP/deploy-ssh/config" production "$GITHUB_SHA $SCOPE $ARTIFACT_ID" < "$RUNNER_TEMP/$SCOPE.tar.gz"
