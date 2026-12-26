@@ -43,3 +43,37 @@ class BotTests(unittest.TestCase):
             self.app.handle(1, query)
             self.app.soulseek.search.assert_called_with(term, album)
             self.app.send.assert_called_with(1, tr("no_results"))
+
+    def test_reconnect_is_restricted_to_admin(self):
+        self.app.handle(1, "/reconnect")
+        self.app.soulseek.reconnect.assert_not_called()
+        self.app.send.assert_called_with(1, tr("admin_only"))
+        self.app.handle(42, "/reconnect")
+        self.app.soulseek.reconnect.assert_called_once_with()
+        self.app.send.assert_called_with(42, tr("reconnected"))
+
+    def test_help_language_and_format_persist_per_chat(self):
+        self.app.handle(1, "/start")
+        self.assertIn(tr("help"), self.app.telegram.json.call_args.kwargs["json"]["text"])
+        self.app.choose(1, "settings:language:ru", 10)
+        self.app.choose(1, "settings:codec:mp3", 10)
+        self.app.handle(1, "/help")
+        self.app.send.assert_called_with(1, tr("help"))
+        self.assertEqual(language.get(), "ru")
+        self.assertEqual(self.app.settings.read(1).codec, "mp3")
+        self.assertEqual(self.app.settings.read(2).codec, "all")
+        self.app.choose(1, "settings:language:auto", 10, "en")
+        self.assertEqual(language.get(), "en")
+
+    def test_pagination_and_filter_use_original_track_index(self):
+        files = [{"filename": f"Song {i}.flac", "size": 1} for i in range(8)]
+        files.append({"filename": "Song 9.mp3", "size": 1})
+        self.app.soulseek.search.return_value = rank([{"username": "peer", "files": files}], "Song", False)
+        self.app.handle(1, "Song")
+        results = self.app.results.get(1)
+        self.app.choose(1, f"{results.key}:p1", 10)
+        self.assertIn("Song 9", self.app.telegram.json.call_args.kwargs["json"]["text"])
+        self.app.choose(1, f"{results.key}:fmp3", 10)
+        self.app.download = Mock()
+        self.app.choose(1, f"{results.key}:8", 10)
+        self.app.download.assert_called_once_with(1, [results.items[8]], False, "mp3")
