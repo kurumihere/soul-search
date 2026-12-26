@@ -1,17 +1,68 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+release=${1:?Missing release directory}
+commit=${2:?Missing commit}
+scope=${3:?Missing scope}
+[[ $scope == bot || $scope == all ]] || exit 64
 cd /opt/soul-search
-exec 9>/run/lock/soul-search-deploy.lock
-flock -w 120 9
-tar -xf -
+files=(Dockerfile .dockerignore requirements.txt src)
+images=(bot)
+services=(--no-deps bot)
+if [[ $scope == all ]]; then
+  files+=(compose.yaml telegram-api/Dockerfile)
+  images+=(telegram-api)
+  services=(slskd telegram-api bot)
+  docker compose -f "$release/compose.yaml" --project-directory "$PWD" config --quiet
+  docker compose -f "$release/compose.yaml" --project-directory "$PWD" pull slskd
+fi
 
-docker compose up -d --no-deps --build --wait --wait-timeout 30 bot
-for attempt in $(seq 1 30); do
-  if docker compose logs --tail=80 --no-color bot | grep -F 'Listening for private messages'; then
-    exit 0
-  fi
-  sleep 1
+# Save the actual running image IDs before replacing the local Compose tags.
+declare -A previous
+for service in "${images[@]}"; do
+  container=$(docker compose ps --all -q "$service")
+  previous[$service]=$(docker inspect --format '{{.Image}}' "$container")
 done
-echo 'Bot did not start listening for messages' >&2
-exit 1
+docker load -i "$release/images.tar.gz"
+for service in "${images[@]}"; do
+  docker image inspect "soul-search-$service:$commit" >/dev/null
+  docker tag "${previous[$service]}" "soul-search-$service:previous"
+done
+
+start() {
+  docker compose up -d --no-build --pull never --wait --wait-timeout 150 "${services[@]}"
+}
+
+backup=$(mktemp -d .rollback.XXXXXXXX)
+mkdir "$backup/telegram-api"
+rollback() {
+  trap - EXIT INT TERM
+  echo "Deployment failed, restoring previous release" >&2
+  for path in "${files[@]}"; do
+    if [[ -e "$backup/$path" ]]; then
+      rm -rf -- "$path"
+      mv "$backup/$path" "$path"
+    fi
+  done
+  for service in "${images[@]}"; do
+    docker tag "${previous[$service]}" "soul-search-$service:latest"
+  done
+  start || { echo "Rollback failed readiness checks" >&2; exit 2; }
+  rm -rf -- "$backup"
+  echo "Previous release restored" >&2
+  exit 1
+}
+trap rollback EXIT
+trap 'exit 1' INT TERM
+for path in "${files[@]}"; do
+  mv "$path" "$backup/$path"
+  cp -a "$release/$path" "$path"
+done
+for service in "${images[@]}"; do
+  docker tag "soul-search-$service:$commit" "soul-search-$service:latest"
+  docker image rm "soul-search-$service:$commit" >/dev/null
+done
+start
+trap - EXIT INT TERM
+rm -rf -- "$backup"
+echo "Deployed $commit ($scope)"
