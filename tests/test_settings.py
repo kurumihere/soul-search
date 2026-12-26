@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock
 
-from soul_search.bot import Bot, ChatSettings, Results
+from soul_search.bot import Bot, ChatSettings, ResultCache, Results
 from soul_search.messages import translate as tr
 from soul_search.soulseek import rank
 
@@ -16,7 +16,8 @@ class SettingsTests(unittest.TestCase):
         app.download = Mock()
         files = [{"filename": f"song.{ext}", "size": 1} for ext in ("mp3", "flac")]
         results = Results("old", rank([{"files": files}], "song", False), False)
-        app.results = {1: results}
+        app.results = ResultCache()
+        app.results.put(1, results)
 
         app.choose(1, "settings:codec:flac", 22)
         menu = app.telegram.json.call_args.kwargs["json"]

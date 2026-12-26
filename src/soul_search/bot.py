@@ -6,6 +6,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -151,6 +152,43 @@ class Results:
         }
 
 
+class ResultCache:
+    def __init__(self, capacity=64, ttl=1800):
+        self.capacity = capacity
+        self.ttl = ttl
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def expire(self):
+        with self.lock:
+            cutoff = time.monotonic() - self.ttl
+            while self.entries:
+                timestamp, _ = next(iter(self.entries.values()))
+                if timestamp > cutoff:
+                    break
+                self.entries.popitem(last=False)
+
+    def get(self, chat_id):
+        with self.lock:
+            entry = self.entries.pop(chat_id, None)
+            now = time.monotonic()
+            if entry is None or now - entry[0] >= self.ttl:
+                return None
+            self.entries[chat_id] = (now, entry[1])
+            return entry[1]
+
+    def discard(self, chat_id):
+        with self.lock:
+            self.entries.pop(chat_id, None)
+
+    def put(self, chat_id, results):
+        with self.lock:
+            self.entries[chat_id] = (time.monotonic(), results)
+            self.entries.move_to_end(chat_id)
+            if len(self.entries) > self.capacity:
+                self.entries.popitem(last=False)
+
+
 class Bot:
     def __init__(self):
         self.admin = int(os.environ["TELEGRAM_USER_ID"])
@@ -165,7 +203,7 @@ class Bot:
         self.soulseek = Soulseek("http://127.0.0.1:5030/api/v0", headers={
             "X-API-Key": os.environ["SLSKD_API_KEY"]})
         self.contact = ""
-        self.results = {}
+        self.results = ResultCache()
         self.transfers = {}
         self.settings = SettingsStore("/var/lib/soul-search/settings.sqlite3")
         self.mtproto_lock = threading.Lock()
@@ -353,7 +391,7 @@ class Bot:
             return
         JOB_STAGE.set("show search progress")
         self.send(chat_id, tr("searching"))
-        self.results.pop(chat_id, None)
+        self.results.discard(chat_id)
         JOB_STAGE.set("search")
         candidates = [item for item in self.soulseek.search(query, album)
                       if item.file["size"] <= MAX_JOB]
@@ -363,7 +401,7 @@ class Bot:
             return
         results = Results(uuid.uuid4().hex, candidates, album)
         results.apply_preference(self.settings.read(chat_id).codec)
-        self.results[chat_id] = results
+        self.results.put(chat_id, results)
         self.telegram.json("POST", "/sendMessage", json={
             "chat_id": chat_id, **results.page(0)})
 
@@ -574,6 +612,7 @@ class Bot:
         with ThreadPoolExecutor(max_workers=MAX_ACTIVE_CHATS) as pool:
             while True:
                 try:
+                    self.results.expire()
                     updates = self.updates.json("GET", "/getUpdates", timeout=40,
                         params={"offset": offset, "timeout": 25,
                                 "allowed_updates": '["message","callback_query"]'})

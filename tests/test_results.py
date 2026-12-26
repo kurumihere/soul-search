@@ -2,7 +2,7 @@ import unittest
 from pathlib import PureWindowsPath
 from unittest.mock import Mock, patch
 
-from soul_search.bot import Results
+from soul_search.bot import ResultCache, Results
 from soul_search.media import audio_metadata, cover_identity, track_identity
 from soul_search.soulseek import Candidate, rank, source_key
 
@@ -73,3 +73,24 @@ class FormattingTests(unittest.TestCase):
         best, other = rank(peers, "Artist - Song", False)
         self.assertEqual(best.file["bitDepth"], 24)
         self.assertEqual(rank(peers, "Artist - Song", False, {source_key(best)}), [other, best])
+
+
+class CacheTests(unittest.TestCase):
+    @patch("soul_search.bot.time.monotonic")
+    def test_expiry_and_eviction_follow_last_access(self, clock):
+        cache = ResultCache(capacity=2, ttl=10)
+        clock.return_value = 0
+        cache.put(1, "first")
+        cache.put(2, "second")
+        clock.return_value = 5
+        self.assertEqual(cache.get(1), "first")
+        cache.put(3, "third")
+        self.assertIsNone(cache.get(2))
+        clock.return_value = 11
+        cache.expire()
+        self.assertEqual(cache.get(1), "first")
+        clock.return_value = 15
+        self.assertIsNone(cache.get(3))
+        clock.return_value = 21
+        cache.expire()
+        self.assertFalse(cache.entries)
