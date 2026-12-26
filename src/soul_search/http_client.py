@@ -1,4 +1,5 @@
 import threading
+from typing import Any
 
 import requests
 
@@ -18,7 +19,7 @@ class Client:
             self.sessions.http = session
         return self.sessions.http
 
-    def json(self, method, path, *, timeout=15, **kwargs):
+    def json(self, method, path, *, timeout=15, **kwargs) -> Any:
         response = self.session.request(method, self.base + path, timeout=timeout, **kwargs)
         response.raise_for_status()
         return response.json() if response.content else None

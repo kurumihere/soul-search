@@ -4,7 +4,8 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from soul_search.bot import Bot, ResultCache
-from soul_search.messages import language, translate as tr
+from soul_search.messages import language
+from soul_search.messages import translate as tr
 from soul_search.settings import SettingsStore
 from soul_search.soulseek import rank
 

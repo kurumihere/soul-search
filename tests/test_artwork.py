@@ -54,7 +54,9 @@ class ArtworkTests(unittest.TestCase):
         track = self.make_wav("Song.wav")
         self.lookup.return_value = "image/png", self.cover
         artwork([track], None, "contact", PureWindowsPath(r"Music\Artist - Song.wav"))
-        self.lookup.assert_called_once_with("", "Artist", "Song", "contact", reference=None, matched_song=None)
+        self.lookup.assert_called_once_with(
+            "", "Artist", "Song", "contact", reference=None, matched_song=None
+        )
         self.assertEqual(list(front_pictures(WAVE(track))), [self.cover])
 
     def test_thumbnail_is_ready_to_upload_from_current_position(self):
@@ -71,12 +73,21 @@ class ArtworkTests(unittest.TestCase):
 
     def test_recording_lookup_downloads_cover_from_release_group(self):
         musicbrainz = Mock()
-        musicbrainz.json.return_value = {"recordings": [
-            {"title": "Song", "artist-credit": [{"name": "Artist"}],
-             "releases": [{"date": "2010", "release-group": {"id": "compilation",
-                                                            "secondary-types": ["Compilation"]}},
-                          {"date": "2015", "release-group": {"id": "album"}}]},
-        ]}
+        musicbrainz.json.return_value = {
+            "recordings": [
+                {
+                    "title": "Song",
+                    "artist-credit": [{"name": "Artist"}],
+                    "releases": [
+                        {
+                            "date": "2010",
+                            "release-group": {"id": "compilation", "secondary-types": ["Compilation"]},
+                        },
+                        {"date": "2015", "release-group": {"id": "album"}},
+                    ],
+                },
+            ]
+        }
         archive = Mock(base="https://coverartarchive.org")
         response = MagicMock(status_code=200)
         response.__enter__.return_value = response
@@ -85,19 +96,30 @@ class ArtworkTests(unittest.TestCase):
         with patch("soul_search.media.Client", side_effect=[musicbrainz, archive]):
             self.assertEqual(media.archive_cover("", "Artist", "Song", {}), ("image/png", self.cover))
         archive.session.get.assert_called_once_with(
-            "https://coverartarchive.org/release-group/album/front", stream=True, timeout=12)
+            "https://coverartarchive.org/release-group/album/front", stream=True, timeout=12
+        )
 
     def test_vocadb_matches_song_and_artist_aliases_and_prefers_original(self):
         vocadb = Mock()
         url = "https://static.vocadb.net/img/Album/mainOrig/12770.jpg"
         vocadb.json.side_effect = [
-            {"items": [
-                {"name": "終末のミュートロギア", "names": [{"value": "Mythologia's End"}],
-                 "artists": [{"name": "初音ミク", "artist": {"additionalNames": "Miku, Hatsune Miku"}}],
-                 "albums": [{"id": 12770, "name": "Paranormal LEGACY"}]},
-                {"name": "Mythologia's End", "artists": [{"name": "Other artist"}],
-                 "albums": [{"id": 42, "name": "Different album"}]},
-            ]},
+            {
+                "items": [
+                    {
+                        "name": "終末のミュートロギア",
+                        "names": [{"value": "Mythologia's End"}],
+                        "artists": [
+                            {"name": "初音ミク", "artist": {"additionalNames": "Miku, Hatsune Miku"}}
+                        ],
+                        "albums": [{"id": 12770, "name": "Paranormal LEGACY"}],
+                    },
+                    {
+                        "name": "Mythologia's End",
+                        "artists": [{"name": "Other artist"}],
+                        "albums": [{"id": 42, "name": "Different album"}],
+                    },
+                ]
+            },
             {"mainPicture": {"urlOriginal": url, "urlThumb": url.replace("mainOrig", "mainThumb")}},
         ]
         response = MagicMock(status_code=200)
@@ -106,17 +128,23 @@ class ArtworkTests(unittest.TestCase):
         vocadb.session.get.return_value = response
 
         with patch("soul_search.media.Client", return_value=vocadb):
-            self.assertEqual(media.vocadb_cover("", "Hatsune Miku", "Mythologia's End", {}),
-                             ("image/png", self.cover))
+            self.assertEqual(
+                media.vocadb_cover("", "Hatsune Miku", "Mythologia's End", {}), ("image/png", self.cover)
+            )
         vocadb.json.assert_called_with("GET", "/albums/12770", params={"fields": "MainPicture"}, timeout=8)
         vocadb.session.get.assert_called_once_with(url, stream=True, timeout=12)
 
     def test_vocadb_skips_ambiguous_albums(self):
         vocadb = Mock()
-        vocadb.json.return_value = {"items": [
-            {"name": "Song", "artists": [{"name": "Artist"}],
-             "albums": [{"id": 1, "name": "Album one"}, {"id": 2, "name": "Album two"}]},
-        ]}
+        vocadb.json.return_value = {
+            "items": [
+                {
+                    "name": "Song",
+                    "artists": [{"name": "Artist"}],
+                    "albums": [{"id": 1, "name": "Album one"}, {"id": 2, "name": "Album two"}],
+                },
+            ]
+        }
 
         with patch("soul_search.media.Client", return_value=vocadb):
             self.assertIsNone(media.vocadb_cover("", "Artist", "Song", {}))
@@ -128,20 +156,29 @@ class ArtworkTests(unittest.TestCase):
         title = "I Bet You'll Forget That Even If You Noticed That"
         album = "Each And Every Word Leaves Me Here Alone"
         base = "https://is1-ssl.mzstatic.com/image/thumb/Music116/artwork.jpg/"
-        song = dict(artistName=artist, trackName=title, collectionName=album,
-                    collectionId=1, artworkUrl100=base + "100x100bb.jpg")
+        song = dict(
+            artistName=artist,
+            trackName=title,
+            collectionName=album,
+            collectionId=1,
+            artworkUrl100=base + "100x100bb.jpg",
+        )
         api = Mock()
-        api.json.return_value = {"results": [
-            song, dict(song, collectionId=2, collectionName="Other"),
-            dict(song, collectionId=3, trackName="Storytellers"),
-            dict(song, collectionId=4, artistName="Other"),
-        ]}
-        with (patch("soul_search.media.Client", return_value=api),
-              patch("soul_search.media.download_cover", return_value=("image/png", self.cover)) as download):
+        api.json.return_value = {
+            "results": [
+                song,
+                dict(song, collectionId=2, collectionName="Other"),
+                dict(song, collectionId=3, trackName="Storytellers"),
+                dict(song, collectionId=4, artistName="Other"),
+            ]
+        }
+        with (
+            patch("soul_search.media.Client", return_value=api),
+            patch("soul_search.media.download_cover", return_value=("image/png", self.cover)) as download,
+        ):
             self.assertIsNone(media.itunes_cover("", artist, title, {}))
             self.assertEqual(media.itunes_cover(album, artist, title, {}), ("image/png", self.cover))
             download.assert_called_once_with(api, base + "100000x100000-999.jpg")
-
 
     def picture(self, size, color="black"):
         stream = BytesIO()
@@ -166,13 +203,17 @@ class ArtworkTests(unittest.TestCase):
         self.enterContext(patch.object(media, "_cover_cache", CoverCache()))
         larger = self.picture(600)
         other = self.picture(900, "red")
-        with (patch.object(media, "archive_cover", side_effect=requests.Timeout),
-              patch.object(media, "bandcamp_cover", return_value=other),
-              patch.object(media, "yandex_cover", return_value=self.picture(200)),
-              patch.object(media, "itunes_cover", return_value=larger) as apple,
-              patch.object(media, "vocadb_cover", side_effect=requests.ConnectionError)):
+        with (
+            patch.object(media, "archive_cover", side_effect=requests.Timeout),
+            patch.object(media, "bandcamp_cover", return_value=other),
+            patch.object(media, "yandex_cover", return_value=self.picture(200)),
+            patch.object(media, "itunes_cover", return_value=larger) as apple,
+            patch.object(media, "vocadb_cover", side_effect=requests.ConnectionError),
+        ):
             self.assertEqual(lookup_cover("Album", "Artist", "One", "contact", self.picture(100)), larger)
-            self.assertEqual(lookup_cover("Album", "Artist", "Two", "contact", self.picture(50, "red")), other)
+            self.assertEqual(
+                lookup_cover("Album", "Artist", "Two", "contact", self.picture(50, "red")), other
+            )
             apple.assert_called_once()
 
     def test_cache_evicts_by_bytes_and_expires(self):
@@ -190,8 +231,10 @@ class ArtworkTests(unittest.TestCase):
         uri = "avatars.yandex.net/get-music-content/123/abc/%%"
         item = {"title": "Album", "artists": [{"name": "Artist"}], "coverUri": uri}
         api.json.return_value = {"result": {"albums": {"results": [item]}}}
-        with (patch.object(media, "Client", return_value=api),
-              patch.object(media, "download_cover", return_value=self.picture(120)) as download):
+        with (
+            patch.object(media, "Client", return_value=api),
+            patch.object(media, "download_cover", return_value=self.picture(120)) as download,
+        ):
             self.assertIsNone(media.yandex_cover("Album", "Other", "Song", {}))
             media.yandex_cover("Album", "Artist", "Song", {})
             download.assert_called_once_with(api, "https://" + uri.replace("%%", "orig"))
@@ -204,8 +247,10 @@ class ArtworkTests(unittest.TestCase):
             b'<meta property="og:title" content="Album!, by A &amp; B">',
             b'<meta property="og:image" content="https://f4.bcbits.com/img/a123_5.jpg">',
         ]
-        with (patch.object(media, "Client", return_value=api),
-              patch.object(media, "download_cover", return_value=self.picture(120)) as download):
+        with (
+            patch.object(media, "Client", return_value=api),
+            patch.object(media, "download_cover", return_value=self.picture(120)) as download,
+        ):
             self.assertIsNone(media.bandcamp_cover("Other", "A & B", "", {}))
             media.bandcamp_cover("Album!", "A & B", "", {})
             download.assert_called_once_with(api, "https://f4.bcbits.com/img/a123_0.jpg")
@@ -234,14 +279,26 @@ class ArtworkTests(unittest.TestCase):
 class MetadataTests(unittest.TestCase):
     def setUp(self):
         self.track = MagicMock()
-        self.track.tags = {"artist": ["Artist"], "title": ["Song"], "album": ["Artist"],
-                           "tracknumber": ["5"], "genre": ["Existing"]}
+        self.track.tags = {
+            "artist": ["Artist"],
+            "title": ["Song"],
+            "album": ["Artist"],
+            "tracknumber": ["5"],
+            "genre": ["Existing"],
+        }
         self.track.get.side_effect = self.track.tags.get
         self.track.__setitem__.side_effect = self.track.tags.__setitem__
         self.track.info.length = 237.05
-        self.song = dict(artistName="Artist", trackName="Song", trackTimeMillis=237053,
-                         collectionId=123, collectionName="Album", trackNumber=4,
-                         releaseDate="2011-12-30T12:00:00Z", primaryGenreName="Metal")
+        self.song = dict(
+            artistName="Artist",
+            trackName="Song",
+            trackTimeMillis=237053,
+            collectionId=123,
+            collectionName="Album",
+            trackNumber=4,
+            releaseDate="2011-12-30T12:00:00Z",
+            primaryGenreName="Metal",
+        )
         self.api = self.enterContext(patch("soul_search.media.Client")).return_value
 
     def test_repairs_placeholder_album_and_keeps_existing_genre(self):
@@ -254,9 +311,11 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(self.track.tags["genre"], ["Existing"])
 
     def test_skips_ambiguous_matches_and_different_durations(self):
-        for songs in ([self.song, dict(self.song, collectionId=124)],
-                      [self.song, dict(self.song, trackNumber=8)],
-                      [dict(self.song, trackTimeMillis=240053)]):
+        for songs in (
+            [self.song, dict(self.song, collectionId=124)],
+            [self.song, dict(self.song, trackNumber=8)],
+            [dict(self.song, trackTimeMillis=240053)],
+        ):
             self.api.json.return_value = {"results": songs}
             repair_flac(self.track, "contact")
         self.track.save.assert_not_called()

@@ -9,7 +9,8 @@ from io import BytesIO
 from pathlib import PureWindowsPath
 
 import requests
-from mutagen import File as audio_file, MutagenError
+from mutagen import File as audio_file
+from mutagen import MutagenError
 from mutagen.aac import AAC
 from mutagen.apev2 import APEBinaryValue, APEv2, APEv2File
 from mutagen.flac import FLAC, Picture
@@ -40,17 +41,25 @@ def display_title(value):
 
 def track_title(value):
     value = display_title(value).strip()
-    title = re.sub(r"^(?:(?:\d{1,2}-\d{1,3}|0\d{1,2})(?:\s*[-._:]\s*|\s+)|\d{1,3}\s*[-._:]\s*)",
-                   "", value)
+    title = re.sub(r"^(?:(?:\d{1,2}-\d{1,3}|0\d{1,2})(?:\s*[-._:]\s*|\s+)|\d{1,3}\s*[-._:]\s*)", "", value)
     return title.strip() or value
 
 
 def artist_folders(path):
-    folders = [display_title(part).strip() for part in path.parent.parts
-               if part and not part.startswith("@@") and part != path.anchor]
-    folders = [part for part in folders
-               if not re.match(r"^(?:music(?:share| library)?|audio|downloads|shares?|flac|mp3|cd\s*\d+|disc\s*\d+)\b",
-                               part, re.IGNORECASE)]
+    folders = [
+        display_title(part).strip()
+        for part in path.parent.parts
+        if part and not part.startswith("@@") and part != path.anchor
+    ]
+    folders = [
+        part
+        for part in folders
+        if not re.match(
+            r"^(?:music(?:share| library)?|audio|downloads|shares?|flac|mp3|cd\s*\d+|disc\s*\d+)\b",
+            part,
+            re.IGNORECASE,
+        )
+    ]
     return folders
 
 
@@ -144,8 +153,10 @@ def cover_priority(name):
 
 
 def nearby_cover(files):
-    images = sorted((file for file in files if cover_priority(file)),
-                    key=lambda file: (-cover_priority(file), file.name.casefold()))
+    images = sorted(
+        (file for file in files if cover_priority(file)),
+        key=lambda file: (-cover_priority(file), file.name.casefold()),
+    )
     best = None
     for file in images:
         try:
@@ -174,7 +185,8 @@ def cover_releases(mb, album, artist, title):
 
     def matches(entry, name):
         return words(entry["title"]) == words(name) and any(
-            words(credit.get("name", "")) == words(artist) for credit in entry.get("artist-credit", []))
+            words(credit.get("name", "")) == words(artist) for credit in entry.get("artist-credit", [])
+        )
 
     if album:
         query = f"releasegroup:{quoted(album)} AND artist:{quoted(artist)}"
@@ -185,10 +197,14 @@ def cover_releases(mb, album, artist, title):
     elif title:
         query = f"recording:{quoted(title)} AND artistname:{quoted(artist)} AND status:official"
         recordings = search("/recording", query, 25)["recordings"]
-        releases = [release for recording in recordings if matches(recording, title)
-                    for release in recording.get("releases", [])
-                    if release.get("status", "Official") == "Official"
-                    and not release.get("release-group", {}).get("secondary-types")]
+        releases = [
+            release
+            for recording in recordings
+            if matches(recording, title)
+            for release in recording.get("releases", [])
+            if release.get("status", "Official") == "Official"
+            and not release.get("release-group", {}).get("secondary-types")
+        ]
         for release in sorted(releases, key=lambda entry: entry.get("date") or "9999"):
             group = release.get("release-group", {})
             yield ("release-group", group["id"]) if group.get("id") else ("release", release["id"])
@@ -209,16 +225,27 @@ def download_cover(client, url):
 
 def vocadb_cover(album, artist, title, headers):
     api = Client("https://vocadb.net/api", headers=headers)
-    songs = api.json("GET", "/songs", params={
-        "query": title, "nameMatchMode": "Exact", "fields": "Names,Artists,Albums", "maxEntries": 10,
-    }, timeout=8)["items"]
+    songs = api.json(
+        "GET",
+        "/songs",
+        params={
+            "query": title,
+            "nameMatchMode": "Exact",
+            "fields": "Names,Artists,Albums",
+            "maxEntries": 10,
+        },
+        timeout=8,
+    )["items"]
     title_words, artist_words, album_words = words(title), words(artist), words(album)
 
     def has_artist(song):
         for credit in song.get("artists") or []:
             entry = credit.get("artist") or {}
-            names = [credit.get("name") or "", entry.get("name") or "",
-                     *((entry.get("additionalNames") or "").split(","))]
+            names = [
+                credit.get("name") or "",
+                entry.get("name") or "",
+                *((entry.get("additionalNames") or "").split(",")),
+            ]
             if any(words(name) == artist_words for name in names):
                 return True
         return False
@@ -237,18 +264,29 @@ def vocadb_cover(album, artist, title, headers):
     release = api.json("GET", f"/albums/{identifier}", params={"fields": "MainPicture"}, timeout=8)
     picture = release.get("mainPicture") or {}
     urls = [picture.get(field) or "" for field in ("urlOriginal", "urlThumb")]
-    return download_versions(api, [url for url in urls if url.startswith("https://static.vocadb.net/img/Album/")])
+    return download_versions(
+        api, [url for url in urls if url.startswith("https://static.vocadb.net/img/Album/")]
+    )
 
 
 def itunes_match(api, album, artist, title, duration=None):
-    results = api.json("GET", "/search", params={
-        "term": f"{artist} {title}", "entity": "song", "limit": 10,
-    }, timeout=8)["results"]
+    results = api.json(
+        "GET",
+        "/search",
+        params={
+            "term": f"{artist} {title}",
+            "entity": "song",
+            "limit": 10,
+        },
+        timeout=8,
+    )["results"]
     albums = {}
     for song in results:
-        if (words(song.get("artistName", "")) != words(artist)
-                or words(song.get("trackName", "")) != words(title)
-                or (album and words(song.get("collectionName", "")) != words(album))):
+        if (
+            words(song.get("artistName", "")) != words(artist)
+            or words(song.get("trackName", "")) != words(title)
+            or (album and words(song.get("collectionName", "")) != words(album))
+        ):
             continue
         if duration is not None:
             millis = song.get("trackTimeMillis")
@@ -274,8 +312,9 @@ def itunes_picture(api, song):
     url = song.get("artworkUrl100") or ""
     if re.fullmatch(r"https://is[0-9]+-ssl\.mzstatic\.com/image/thumb/.+/100x100bb\.jpg", url):
         base = url.removesuffix("100x100bb.jpg")
-        return download_versions(api, [base + size for size in
-                                       ("100000x100000-999.jpg", "5000x5000bb.jpg", "500x500bb.jpg")])
+        return download_versions(
+            api, [base + size for size in ("100000x100000-999.jpg", "5000x5000bb.jpg", "500x500bb.jpg")]
+        )
     return None
 
 
@@ -303,9 +342,19 @@ def archive_cover(album, artist, title, headers):
 def yandex_cover(album, artist, title, headers):
     api = Client("https://api.music.yandex.net", headers=headers)
     kind = "album" if album else "track"
-    results = api.json("GET", "/search", params={
-        "text": f"{artist} {album or title}", "type": kind, "page": 0,
-    }, timeout=8)["result"].get(kind + "s") or {}
+    results = (
+        api.json(
+            "GET",
+            "/search",
+            params={
+                "text": f"{artist} {album or title}",
+                "type": kind,
+                "page": 0,
+            },
+            timeout=8,
+        )["result"].get(kind + "s")
+        or {}
+    )
     urls = set()
     for item in results.get("results", []):
         if words(item["title"]) != words(album or title):
@@ -327,8 +376,9 @@ def bandcamp_cover(album, artist, title, headers):
     if not slug or not host or len(host) > 63:
         return None
     api = Client(f"https://{host}.bandcamp.com", headers=headers)
-    with api.session.get(f"{api.base}/album/{slug}", stream=True, timeout=8,
-                         allow_redirects=False) as response:
+    with api.session.get(
+        f"{api.base}/album/{slug}", stream=True, timeout=8, allow_redirects=False
+    ) as response:
         if response.status_code != 200:
             return None
         head = bytearray()
@@ -336,8 +386,11 @@ def bandcamp_cover(album, artist, title, headers):
             head.extend(chunk)
             if b"</head>" in chunk or len(head) >= 512 * 1024:
                 break
-    tags = dict(re.findall(r'<meta\s+property="og:(title|image)"\s+content="([^"]+)"',
-                           head.decode("utf-8", errors="replace")))
+    tags = dict(
+        re.findall(
+            r'<meta\s+property="og:(title|image)"\s+content="([^"]+)"', head.decode("utf-8", errors="replace")
+        )
+    )
     if words(unescape(tags.get("title", ""))) != words(f"{album}, by {artist}"):
         return None
     match = re.fullmatch(r"(https://f\d+\.bcbits\.com/img/a\d+_)\d+\.jpg", tags.get("image", ""))
@@ -376,7 +429,7 @@ def lookup_cover(album, artist, title, contact, reference=None, matched_song=Non
                 try:
                     if cover := job.result():
                         covers.append(cover)
-                except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError):
+                except requests.RequestException, KeyError, TypeError, ValueError, AttributeError:
                     LOG.info("Artwork provider unavailable")
         _cover_cache.put(key, covers)
     return best_cover(reference, *covers)
@@ -401,7 +454,7 @@ def front_pictures(track):
     elif isinstance(tags, ID3):
         yield from (picture.data for picture in tags.getall("APIC") if picture.type == 3 and picture.data)
     elif isinstance(track, MP4):
-        yield from (data for data in track.get("covr", []) if data)
+        yield from (data for data in (track.get("covr") or []) if data)
     elif isinstance(tags, APEv2):
         picture = tags.get("Cover Art (Front)")
         if isinstance(picture, APEBinaryValue):
@@ -409,14 +462,14 @@ def front_pictures(track):
             if data:
                 yield data
     elif isinstance(track, OggFileType):
-        for encoded in track.get("metadata_block_picture", []):
+        for encoded in track.get("metadata_block_picture") or []:
             try:
                 picture = Picture(b64decode(encoded))
             except TAG_ERRORS:
                 continue
             if picture.type == 3 and picture.data:
                 yield picture.data
-        for encoded in track.get("coverart", []):
+        for encoded in track.get("coverart") or []:
             try:
                 if data := b64decode(encoded):
                     yield data
@@ -450,13 +503,13 @@ def embed_cover(track, mime, data):
             track.tags.add(APIC(mime=mime, type=3, desc=description, data=data))
         elif isinstance(track, MP4):
             image_format = MP4Cover.FORMAT_JPEG if mime == "image/jpeg" else MP4Cover.FORMAT_PNG
-            track["covr"] = [MP4Cover(data, imageformat=image_format), *track.get("covr", [])[1:]]
+            track["covr"] = [MP4Cover(data, imageformat=image_format), *(track.get("covr") or [])[1:]]
         elif isinstance(track.tags, APEv2):
             name = b"cover.jpg" if mime == "image/jpeg" else b"cover.png"
             track["Cover Art (Front)"] = name + b"\0" + data
         elif isinstance(track, OggFileType):
             pictures = [b64encode(picture.write()).decode("ascii")]
-            for encoded in track.get("metadata_block_picture", []):
+            for encoded in track.get("metadata_block_picture") or []:
                 try:
                     if Picture(b64decode(encoded)).type == 3:
                         continue
@@ -516,8 +569,12 @@ def repair_flac(track, contact):
     if words(album) != words(song["collectionName"]):
         track["album"] = song["collectionName"]
         track["tracknumber"] = str(song["trackNumber"])
-    for key, value in (("albumartist", artist), ("date", (song.get("releaseDate") or "")[:10]),
-                       ("genre", song.get("primaryGenreName")), ("tracknumber", song["trackNumber"])):
+    for key, value in (
+        ("albumartist", artist),
+        ("date", (song.get("releaseDate") or "")[:10]),
+        ("genre", song.get("primaryGenreName")),
+        ("tracknumber", song["trackNumber"]),
+    ):
         if value and not track.get(key):
             track[key] = str(value)
     track.save()
@@ -565,15 +622,19 @@ def artwork(files, folder, contact, remote_path, fetch_neighbor=None, on_normali
         except (requests.RequestException, KeyError, *TAG_ERRORS):
             LOG.info("Peer artwork unavailable")
     try:
-        identities = [cover_identity(track, remote_path.parent / file.name if folder else remote_path, bool(folder))
-                      for file, track in tracks.items()]
+        identities = [
+            cover_identity(track, remote_path.parent / file.name if folder else remote_path, bool(folder))
+            for file, track in tracks.items()
+        ]
         identity = next((entry for entry in identities if entry[0] and entry[1]), None)
         identity = identity or next((entry for entry in identities if entry[1]), None)
         if identity:
             album, artist, title = identity
             if not folder and words(album) == words(artist):
                 album = ""
-            candidate = lookup_cover(album, artist, title, contact, reference=cover, matched_song=matched_song)
+            candidate = lookup_cover(
+                album, artist, title, contact, reference=cover, matched_song=matched_song
+            )
             cover = best_cover(cover, candidate)
     except (requests.RequestException, KeyError, *TAG_ERRORS):
         LOG.info("Artwork lookup was unavailable")
@@ -627,19 +688,23 @@ def audio_metadata(path, identity=None):
         track = audio_file(path, easy=True)
         if track is not None:
             fields["duration"] = round(track.info.length)
-            fields["specs"] = audio_specs({
-                "bitDepth": getattr(track.info, "bits_per_sample", None),
-                "sampleRate": getattr(track.info, "sample_rate", None),
-                "bitRate": round((getattr(track.info, "bitrate", None) or 0) / 1000),
-            })
-            for values, field in ((track.get("title"), "title"),
-                                  (track.get("artist") or track.get("albumartist"), "performer")):
+            fields["specs"] = audio_specs(
+                {
+                    "bitDepth": getattr(track.info, "bits_per_sample", None),
+                    "sampleRate": getattr(track.info, "sample_rate", None),
+                    "bitRate": round((getattr(track.info, "bitrate", None) or 0) / 1000),
+                }
+            )
+            for values, field in (
+                (track.get("title"), "title"),
+                (track.get("artist") or track.get("albumartist"), "performer"),
+            ):
                 if values:
                     value = " / ".join(values).strip()
                     if value:
                         name = split_credit(value)[0] if field == "title" else artist_name(value)
                         if name and (field == "title" or name.casefold() != "tlmc"):
                             fields[field] = name[:256]
-    except (OSError, MutagenError):
+    except OSError, MutagenError:
         LOG.info("Unable to read audio metadata")
     return fields

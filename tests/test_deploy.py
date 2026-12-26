@@ -4,7 +4,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 
 
@@ -17,8 +16,13 @@ class DeploymentTests(unittest.TestCase):
             (folder / "src").mkdir(parents=True)
             (folder / "telegram-api").mkdir()
             (folder / "src" / folder.name).touch()
-            for name in ("Dockerfile", ".dockerignore", "requirements.txt", "compose.yaml",
-                         "telegram-api/Dockerfile"):
+            for name in (
+                "Dockerfile",
+                ".dockerignore",
+                "requirements.txt",
+                "compose.yaml",
+                "telegram-api/Dockerfile",
+            ):
                 (folder / name).write_text(folder.name)
         (self.live / ".env").write_text("unchanged")
         (self.live / "data").mkdir()
@@ -42,8 +46,13 @@ esac
         script = (DEPLOY / "install-release.sh").read_text()
         script = script.replace("cd /opt/soul-search", 'cd "$LIVE"')
         env = dict(os.environ, LIVE=str(self.live), PATH=f"{self.root}:/usr/bin:/bin")
-        result = subprocess.run(["bash", "-c", script, "install", str(self.release), "a" * 40, scope],
-                                env=env, cwd=self.root, capture_output=True, text=True)
+        result = subprocess.run(
+            ["bash", "-c", script, "install", str(self.release), "a" * 40, scope],
+            env=env,
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual((self.live / ".env").read_text(), "unchanged")
         self.assertTrue((self.live / "data/settings").exists())
         self.assertFalse(list(self.live.glob(".rollback.*")))
@@ -81,6 +90,7 @@ esac
 
     def test_ssh_rejects_invalid_release_commands(self):
         for command in ("", "a" * 40, "a" * 40 + " other 1", "a" * 40 + " bot 1 extra"):
-            result = subprocess.run(["bash", DEPLOY / "github-install.sh"],
-                                    env=dict(os.environ, SSH_ORIGINAL_COMMAND=command))
+            result = subprocess.run(
+                ["bash", DEPLOY / "github-install.sh"], env=dict(os.environ, SSH_ORIGINAL_COMMAND=command)
+            )
             self.assertEqual(result.returncode, 64)

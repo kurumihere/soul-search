@@ -14,10 +14,9 @@ def ready():
     try:
         if not 0 <= time.time() - LAST_POLL.stat().st_mtime < 90:
             return False
-        client = Soulseek("http://127.0.0.1:5030/api/v0", headers={
-            "X-API-Key": os.environ["SLSKD_API_KEY"]})
+        client = Soulseek("http://127.0.0.1:5030/api/v0", headers={"X-API-Key": os.environ["SLSKD_API_KEY"]})
         return client.online()
-    except (OSError, requests.RequestException, KeyError, TypeError, ValueError):
+    except OSError, requests.RequestException, KeyError, TypeError, ValueError:
         return False
 
 

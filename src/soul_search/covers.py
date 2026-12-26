@@ -1,4 +1,5 @@
 """Compare artwork without changing the image bytes used for tagging."""
+
 import threading
 import time
 from collections import OrderedDict
@@ -20,10 +21,12 @@ def image_cover(data):
         with Image.open(BytesIO(data), formats=list(COVER_FORMATS)) as image:
             if image.width * image.height > 40_000_000 or image.mode == "CMYK":
                 return None
+            if image.format not in COVER_FORMATS:
+                return None
             mime = COVER_FORMATS[image.format]
             image.verify()
         return mime, data
-    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+    except OSError, SyntaxError, ValueError, Image.DecompressionBombError:
         return None
 
 
@@ -47,7 +50,6 @@ def detail(image):
 def best_cover(current, *candidates):
     """Anchor comparison to the original to avoid drifting between editions."""
     reference = None
-    sharpness = 0
     best = None
     width = height = 0
     for cover in (current, *candidates):
@@ -55,22 +57,21 @@ def best_cover(current, *candidates):
             continue
         try:
             (w, h), preview = signature(cover)
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        except OSError, ValueError, SyntaxError, Image.DecompressionBombError:
             continue
         if w <= width or h <= height:
             continue
         sample = preview.resize((24, 24))
         if reference is not None:
-            delta = ImageStat.Stat(ImageChops.difference(reference, sample))
+            original, reference_size, sharpness = reference
+            delta = ImageStat.Stat(ImageChops.difference(original, sample))
             if sum(delta.mean) / 3 > 8 or max(delta.rms) > 24:
                 continue
             # Measure local contrast at a common scale, not at native resolution.
             if detail(preview.resize(reference_size)) < sharpness * 0.75:
                 continue
         if cover is current:
-            reference = sample
-            reference_size = preview.size
-            sharpness = detail(preview)
+            reference = sample, preview.size, detail(preview)
         best, width, height = cover, w, h
     return best
 

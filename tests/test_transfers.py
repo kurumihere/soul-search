@@ -9,7 +9,8 @@ from zipfile import ZipFile
 import requests
 
 from soul_search import bot
-from soul_search.messages import language, translate as tr
+from soul_search.messages import language
+from soul_search.messages import translate as tr
 from soul_search.soulseek import Candidate, Soulseek
 
 
@@ -36,8 +37,11 @@ class TransferTests(unittest.TestCase):
         self.app.deliver = AsyncMock(side_effect=self.record_upload)
         self.uploaded = []
         self.candidates = [
-            Candidate({"username": username}, PureWindowsPath("Music/Artist - Track.mp3"),
-                      {"filename": r"Music\Artist - Track.mp3", "size": 4})
+            Candidate(
+                {"username": username},
+                PureWindowsPath("Music/Artist - Track.mp3"),
+                {"filename": r"Music\Artist - Track.mp3", "size": 4},
+            )
             for username in ("first", "backup")
         ]
 
@@ -59,17 +63,22 @@ class TransferTests(unittest.TestCase):
                 return {"batch": {"transfers": []}}
             self.assertEqual(method, "GET")
             if self.app.soulseek.selection.call_count == 1:
-                return {"transfers": [{"id": "first-transfer", "state": "Failed",
-                                       "endedAt": "end"}]}
-            return {"transfers": [{"id": "backup-transfer", "state": "Succeeded",
-                                   "endedAt": "end", "bytesTransferred": 4}]}
+                return {"transfers": [{"id": "first-transfer", "state": "Failed", "endedAt": "end"}]}
+            return {
+                "transfers": [
+                    {"id": "backup-transfer", "state": "Succeeded", "endedAt": "end", "bytesTransferred": 4}
+                ]
+            }
 
         self.app.soulseek.json.side_effect = slskd
         with self.assertLogs("soul-search", "INFO") as logs:
             self.app.job(1, self.app.download, self.candidates, False)
 
-        attempts = [call.kwargs["json"]["username"]
-                    for call in self.app.soulseek.json.call_args_list if call.args[0] == "POST"]
+        attempts = [
+            call.kwargs["json"]["username"]
+            for call in self.app.soulseek.json.call_args_list
+            if call.args[0] == "POST"
+        ]
         self.assertEqual(attempts, ["first", "backup"])
         self.assertIn("Peer attempt 1 failed during download from peer: ValueError", logs.output[0])
         self.remove_progress.assert_any_call(tr("trying_source"))
@@ -86,8 +95,7 @@ class TransferTests(unittest.TestCase):
             if method == "GET":
                 key = self.app.transfers[1].key
                 self.assertEqual(self.app.cancel_transfer(1, key), tr("cancelling"))
-                return {"transfers": [{"id": "active", "state": "InProgress",
-                                       "bytesTransferred": 1}]}
+                return {"transfers": [{"id": "active", "state": "InProgress", "bytesTransferred": 1}]}
             self.assertEqual(method, "DELETE")
             return None
 
@@ -110,14 +118,18 @@ class TransferTests(unittest.TestCase):
                 destination.mkdir()
                 (destination / "track.mp3").write_bytes(b"song")
                 return {"batch": {"transfers": []}}
-            return {"transfers": [{"id": "transfer", "state": "Succeeded",
-                                   "endedAt": "end", "bytesTransferred": 4}]}
+            return {
+                "transfers": [
+                    {"id": "transfer", "state": "Succeeded", "endedAt": "end", "bytesTransferred": 4}
+                ]
+            }
 
         self.app.soulseek.json.side_effect = slskd
         response = requests.Response()
         response.status_code = 403
         self.app.deliver.side_effect = requests.HTTPError(
-            "https://example.invalid/bot-secret-token/sendAudio", response=response)
+            "https://example.invalid/bot-secret-token/sendAudio", response=response
+        )
 
         with self.assertLogs("soul-search", "ERROR") as logs:
             self.app.job(1, self.app.download, self.candidates, False)
@@ -139,8 +151,10 @@ class TransferTests(unittest.TestCase):
 
     @patch("soul_search.bot.artwork")
     def test_best_album_archives_one_format_and_cover(self, artwork):
-        files = [{"filename": f"Album/{name}", "size": 1}
-                 for name in ("01.flac", "02.flac", "01.mp3", "02.mp3", "cover.jpg")]
+        files = [
+            {"filename": f"Album/{name}", "size": 1}
+            for name in ("01.flac", "02.flac", "01.mp3", "02.mp3", "cover.jpg")
+        ]
         item = Candidate({"username": "peer"}, PureWindowsPath(files[0]["filename"]), files[0])
         client = self.app.soulseek
         del client.selection

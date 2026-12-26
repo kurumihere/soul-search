@@ -21,12 +21,36 @@ from telethon.tl.types import DocumentAttributeAudio, DocumentAttributeFilename,
 
 from .health import LAST_POLL
 from .http_client import Client
-from .media import (COVER_LIMIT, artwork, audio_metadata, audio_specs, audio_thumbnail, clean_name, cover_priority,
-                   display_title, nearby_cover, safe_title, track_identity, words)
-from .messages import byte_units, language, locale_for, translate as tr
+from .media import (
+    COVER_LIMIT,
+    artwork,
+    audio_metadata,
+    audio_specs,
+    audio_thumbnail,
+    clean_name,
+    cover_priority,
+    display_title,
+    nearby_cover,
+    safe_title,
+    track_identity,
+    words,
+)
+from .messages import byte_units, language, locale_for
+from .messages import translate as tr
 from .settings import ChatSettings, SettingsStore
-from .soulseek import (FORMATS, Candidate, Soulseek, SoulseekOffline, SoulseekSearchError,
-                      TransferCancelled, TransferControl, alternate_sources, extension, searchable, source_key)
+from .soulseek import (
+    FORMATS,
+    Candidate,
+    Soulseek,
+    SoulseekOffline,
+    SoulseekSearchError,
+    TransferCancelled,
+    TransferControl,
+    alternate_sources,
+    extension,
+    searchable,
+    source_key,
+)
 
 ROOT = Path("/downloads")
 TELEGRAM_UPLOAD_LIMIT = 1_990_000_000
@@ -54,7 +78,7 @@ def failure_details(error):
 
 def format_bytes(size):
     units = byte_units()
-    for divisor, unit in zip((1024 ** 3, 1024 ** 2, 1024), reversed(units[1:])):
+    for divisor, unit in zip((1024**3, 1024**2, 1024), reversed(units[1:]), strict=True):
         if size >= divisor:
             return f"{size / divisor:.1f}".rstrip("0").rstrip(".") + f" {unit}"
     return f"{size} {units[0]}"
@@ -80,8 +104,11 @@ class Results:
         self.codec = codec if codec in self.formats() else "all"
 
     def matching(self):
-        return [(index, item) for index, item in enumerate(self.items)
-                if self.codec == "all" or extension(item.file)[1:] == self.codec]
+        return [
+            (index, item)
+            for index, item in enumerate(self.items)
+            if self.codec == "all" or extension(item.file)[1:] == self.codec
+        ]
 
     def formats(self):
         options = sorted({extension(item.file)[1:] for item in self.items})
@@ -94,7 +121,7 @@ class Results:
             if option == self.codec:
                 label = f"✅ {label}"
             buttons.append({"text": label, "callback_data": f"{self.key}:f{option}"})
-        rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
+        rows = [buttons[index : index + 3] for index in range(0, len(buttons), 3)]
         rows.append([{"text": tr("back_to_results"), "callback_data": f"{self.key}:p0"}])
         return {"text": tr("choose_format"), "reply_markup": {"inline_keyboard": rows}}
 
@@ -105,14 +132,18 @@ class Results:
             raise ValueError("Invalid result page")
         start = index * PAGE_SIZE
         active = tr("all") if self.codec == "all" else self.codec.upper()
-        buttons = [[{"text": tr("format", name=active), "callback_data": f"{self.key}:formats"},
-                    {"text": tr("best"), "callback_data": f"{self.key}:best"}]]
+        buttons = [
+            [
+                {"text": tr("format", name=active), "callback_data": f"{self.key}:formats"},
+                {"text": tr("best"), "callback_data": f"{self.key}:best"},
+            ]
+        ]
         heading = tr("results", count=len(matching), page=index + 1, total=pages)
         if self.preferred not in self.formats():
             heading += "\n" + tr("preferred_unavailable", name=self.preferred.upper())
         lines = [escape(heading)]
         choices = []
-        for position, (number, item) in enumerate(matching[start:start + PAGE_SIZE], start + 1):
+        for position, (number, item) in enumerate(matching[start : start + PAGE_SIZE], start + 1):
             track, artist = track_identity(item.path)
             title = clean_name(item.path.parent.name) if self.album else track
             title = " ".join(title.split())
@@ -123,7 +154,11 @@ class Results:
             queue = item.peer.get("queueLength") or 0
             speed = item.peer.get("uploadSpeed") or 0
             rate = format_bytes(speed) + tr("per_second") if speed else tr("unknown_speed")
-            size = tr("at_least", size=format_bytes(item.album_size)) if self.album else format_bytes(item.file["size"])
+            size = (
+                tr("at_least", size=format_bytes(item.album_size))
+                if self.album
+                else format_bytes(item.file["size"])
+            )
             details = [codec]
             if not self.album:
                 details.extend(audio_specs(item.file))
@@ -134,10 +169,12 @@ class Results:
             if not item.peer.get("hasFreeUploadSlot"):
                 transfer.append(tr("queue", count=queue) if queue else tr("queued"))
             transfer.append(rate)
-            lines.append(f"<b>{position}. {escape(title, quote=False)}</b>\n{escape(artist, quote=False)}\n"
-                         f"<code>{escape(' | '.join(details))}</code>\n{escape(' | '.join(transfer))}")
+            lines.append(
+                f"<b>{position}. {escape(title, quote=False)}</b>\n{escape(artist, quote=False)}\n"
+                f"<code>{escape(' | '.join(details))}</code>\n{escape(' | '.join(transfer))}"
+            )
             choices.append({"text": str(position), "callback_data": f"{self.key}:{number}"})
-        buttons.extend(choices[offset:offset + 4] for offset in range(0, len(choices), 4))
+        buttons.extend(choices[offset : offset + 4] for offset in range(0, len(choices), 4))
         nav = []
         if index:
             nav.append({"text": tr("back"), "callback_data": f"{self.key}:p{index - 1}"})
@@ -201,8 +238,9 @@ class Bot:
         endpoint = f"{local_api or 'https://api.telegram.org'}/bot{self.token}"
         self.updates = Client(endpoint)
         self.telegram = Client(endpoint)
-        self.soulseek = Soulseek("http://127.0.0.1:5030/api/v0", headers={
-            "X-API-Key": os.environ["SLSKD_API_KEY"]})
+        self.soulseek = Soulseek(
+            "http://127.0.0.1:5030/api/v0", headers={"X-API-Key": os.environ["SLSKD_API_KEY"]}
+        )
         self.contact = ""
         self.results = ResultCache()
         self.transfers = {}
@@ -222,8 +260,7 @@ class Bot:
             selected = settings.locale
         elif panel == "codec":
             title = tr("choose_preferred_format")
-            choices = [("all", tr("all_formats")),
-                       *((codec[1:], codec[1:].upper()) for codec in FORMATS)]
+            choices = [("all", tr("all_formats")), *((codec[1:], codec[1:].upper()) for codec in FORMATS)]
             selected = settings.codec
         else:
             title = tr("settings")
@@ -237,9 +274,11 @@ class Bot:
                 rows.append([{"text": tr("back_to_results"), "callback_data": f"{results.key}:p0"}])
             return {"text": title, "reply_markup": {"inline_keyboard": rows}}
 
-        buttons = [{"text": f"✅ {label}" if key == selected else label,
-                    "callback_data": f"settings:{panel}:{key}"} for key, label in choices]
-        rows = [buttons[index:index + 3] for index in range(0, len(buttons), 3)]
+        buttons = [
+            {"text": f"✅ {label}" if key == selected else label, "callback_data": f"settings:{panel}:{key}"}
+            for key, label in choices
+        ]
+        rows = [buttons[index : index + 3] for index in range(0, len(buttons), 3)]
         rows.append([{"text": tr("back"), "callback_data": "settings:open"}])
         return {"text": title, "reply_markup": {"inline_keyboard": rows}}
 
@@ -247,9 +286,15 @@ class Bot:
         headline = display_title(title)[:200]
         status = tr("waiting")
         keyboard = {"inline_keyboard": [[{"text": tr("cancel"), "callback_data": f"cancel:{control.key}"}]]}
-        message = self.telegram.json("POST", "/sendMessage", json={
-            "chat_id": chat_id, "text": f"{headline}\n{status}", "reply_markup": keyboard,
-        })
+        message = self.telegram.json(
+            "POST",
+            "/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": f"{headline}\n{status}",
+                "reply_markup": keyboard,
+            },
+        )
         message_id = message["result"]["message_id"]
         last_edit = time.monotonic()
         edit_lock = threading.Lock()
@@ -268,19 +313,32 @@ class Bot:
                     return
                 last_edit = now
                 try:
-                    self.telegram.json("POST", "/editMessageText", timeout=5, json={
-                        "chat_id": chat_id, "message_id": message_id, "text": f"{headline}\n{value}",
-                        "reply_markup": {"inline_keyboard": []} if final else keyboard,
-                    })
+                    self.telegram.json(
+                        "POST",
+                        "/editMessageText",
+                        timeout=5,
+                        json={
+                            "chat_id": chat_id,
+                            "message_id": message_id,
+                            "text": f"{headline}\n{value}",
+                            "reply_markup": {"inline_keyboard": []} if final else keyboard,
+                        },
+                    )
                     status = value
                 except requests.RequestException:
                     LOG.info("Unable to update download progress")
 
         def remove(fallback):
             try:
-                self.telegram.json("POST", "/deleteMessage", timeout=5, json={
-                    "chat_id": chat_id, "message_id": message_id,
-                })
+                self.telegram.json(
+                    "POST",
+                    "/deleteMessage",
+                    timeout=5,
+                    json={
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                    },
+                )
             except requests.RequestException:
                 LOG.info("Unable to remove download progress")
                 update(fallback, final=True)
@@ -289,20 +347,30 @@ class Bot:
 
     def mtproto_client(self):
         return TelegramClient(
-            "/var/lib/soul-search/telegram", self.api_id, self.api_hash,
-            receive_updates=False, timeout=10, connection_retries=2,
+            "/var/lib/soul-search/telegram",
+            self.api_id,
+            self.api_hash,
+            receive_updates=False,
+            timeout=10,
+            connection_retries=2,
         )
 
     async def deliver(self, chat_id, path, update, control, identity=None):
-        attributes = [DocumentAttributeFilename(path.name)]
+        attributes: list[DocumentAttributeFilename | DocumentAttributeAudio] = [
+            DocumentAttributeFilename(path.name)
+        ]
         mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         options = {"force_document": True, "attributes": attributes, "mime_type": mime_type}
         codec = path.suffix.lower()
         if codec in {".flac", ".mp3", ".m4a"}:
             tags = audio_metadata(path, identity)
-            attributes.append(DocumentAttributeAudio(
-                duration=tags.get("duration", 0), title=tags["title"], performer=tags.get("performer"),
-            ))
+            attributes.append(
+                DocumentAttributeAudio(
+                    duration=tags.get("duration", 0),
+                    title=tags["title"],
+                    performer=tags.get("performer"),
+                )
+            )
             options["force_document"] = False
             if tags["specs"]:
                 specs = " | ".join([codec[1:].upper(), *tags["specs"]])
@@ -327,8 +395,14 @@ class Bot:
         client = self.mtproto_client()
 
         async def upload():
-            await client.start(bot_token=self.token)
-            return await client.upload_file(path, part_size_kb=512, progress_callback=progress)
+            # Telethon returns a coroutine when the event loop is already running.
+            await client.start(bot_token=self.token)  # pyright: ignore[reportGeneralTypeIssues]
+            # Telethon awaits async progress callbacks despite its synchronous type hint.
+            return await client.upload_file(
+                path,
+                part_size_kb=512,
+                progress_callback=progress,  # pyright: ignore[reportArgumentType]
+            )
 
         try:
             async with asyncio.timeout(1800):
@@ -347,14 +421,17 @@ class Bot:
                 await asyncio.to_thread(update, tr("publishing"), True)
                 await client.send_file(PeerUser(chat_id), uploaded, **options)
         finally:
-            await client.disconnect()
+            await client.disconnect()  # pyright: ignore[reportGeneralTypeIssues]
 
     def fetch_neighbor(self, item, work, control):
         try:
             control.check()
-            files = [file for file in self.soulseek.directory(item, timeout=12)
-                     if cover_priority(file["filename"]) and 0 < file["size"] <= COVER_LIMIT]
-        except (requests.RequestException, OSError, KeyError, ValueError):
+            files = [
+                file
+                for file in self.soulseek.directory(item, timeout=12)
+                if cover_priority(file["filename"]) and 0 < file["size"] <= COVER_LIMIT
+            ]
+        except requests.RequestException, OSError, KeyError, ValueError:
             LOG.info("Unable to browse the peer's directory for covers")
             return None
         files.sort(key=lambda file: -cover_priority(file["filename"]))
@@ -364,7 +441,7 @@ class Bot:
                 completed = self.soulseek.download(item, [file], job, idle_timeout=20, control=control)
                 if cover := nearby_cover(completed):
                     return cover
-            except (requests.RequestException, OSError, ValueError):
+            except requests.RequestException, OSError, ValueError:
                 LOG.info("Peer's cover was unavailable")
         return None
 
@@ -375,12 +452,14 @@ class Bot:
                 return
             JOB_STAGE.set("reconnect")
             connected = self.soulseek.reconnect()
-            self.send(chat_id, tr("reconnected") if connected else
-                      tr("reconnect_failed"))
+            self.send(chat_id, tr("reconnected") if connected else tr("reconnect_failed"))
             return
         if text in {"/start", "/settings"}:
-            self.telegram.json("POST", "/sendMessage", json={
-                "chat_id": chat_id, **self.settings_menu(chat_id, show_help=text == "/start")})
+            self.telegram.json(
+                "POST",
+                "/sendMessage",
+                json={"chat_id": chat_id, **self.settings_menu(chat_id, show_help=text == "/start")},
+            )
             return
         if text == "/help":
             self.send(chat_id, tr("help"))
@@ -399,8 +478,11 @@ class Bot:
         self.send(chat_id, tr("searching"))
         self.results.discard(chat_id)
         JOB_STAGE.set("search")
-        candidates = [item for item in self.soulseek.search(query, album)
-                      if (item.album_size if album else item.file["size"]) <= MAX_JOB]
+        candidates = [
+            item
+            for item in self.soulseek.search(query, album)
+            if (item.album_size if album else item.file["size"]) <= MAX_JOB
+        ]
         JOB_STAGE.set("show results")
         if not candidates:
             self.send(chat_id, tr("no_results"))
@@ -408,8 +490,7 @@ class Bot:
         results = Results(uuid.uuid4().hex, candidates, album)
         results.apply_preference(self.settings.read(chat_id).codec)
         self.results.put(chat_id, results)
-        self.telegram.json("POST", "/sendMessage", json={
-            "chat_id": chat_id, **results.page(0)})
+        self.telegram.json("POST", "/sendMessage", json={"chat_id": chat_id, **results.page(0)})
 
     def choose_settings(self, chat_id, action, device_locale):
         panel, _, value = action.partition(":")
@@ -435,8 +516,9 @@ class Bot:
         key, _, action = data.partition(":")
         if key == "settings":
             if menu := self.choose_settings(chat_id, action, device_locale):
-                self.telegram.json("POST", "/editMessageText", json={
-                    "chat_id": chat_id, "message_id": message_id, **menu})
+                self.telegram.json(
+                    "POST", "/editMessageText", json={"chat_id": chat_id, "message_id": message_id, **menu}
+                )
             return
         results = self.results.get(chat_id)
         if not results or key != results.key:
@@ -460,8 +542,9 @@ class Bot:
             return
         else:
             return
-        self.telegram.json("POST", "/editMessageText", json={
-            "chat_id": chat_id, "message_id": message_id, **menu})
+        self.telegram.json(
+            "POST", "/editMessageText", json={"chat_id": chat_id, "message_id": message_id, **menu}
+        )
 
     def download(self, chat_id, candidates, album, codec="all"):
         JOB_STAGE.set("create download directory")
@@ -495,7 +578,7 @@ class Bot:
                         oversized = True
                         continue
                     identity = None if album else track_identity(item.path)
-                    title = item.path.parent.name if album else identity[0]
+                    title = identity[0] if identity is not None else item.path.parent.name
                     control.check()
                 except (requests.RequestException, ValueError, OSError) as error:
                     self.log_download_failure(len(tried), error)
@@ -513,9 +596,14 @@ class Bot:
                     continue
                 JOB_STAGE.set("prepare files")
                 update(tr("preparing"))
-                artwork(completed, job if album else None, self.contact, item.path,
-                        None if album else lambda: self.fetch_neighbor(item, work, control),
-                        on_normalized=lambda: self.soulseek.normalized.append(source_key(item)))
+                artwork(
+                    completed,
+                    job if album else None,
+                    self.contact,
+                    item.path,
+                    None if album else lambda item=item: self.fetch_neighbor(item, work, control),
+                    on_normalized=lambda item=item: self.soulseek.normalized.append(source_key(item)),
+                )
                 control.check()
                 if album:
                     output = work / (safe_title(item.path.parent.name) + ".zip")
@@ -574,8 +662,7 @@ class Bot:
 
     @staticmethod
     def log_download_failure(attempt, error):
-        LOG.info("Peer attempt %d failed during %s: %s",
-                 attempt, JOB_STAGE.get(), failure_details(error))
+        LOG.info("Peer attempt %d failed during %s: %s", attempt, JOB_STAGE.get(), failure_details(error))
 
     def cancel_transfer(self, chat_id, key):
         control = self.transfers.get(chat_id)
@@ -590,12 +677,14 @@ class Bot:
         except SoulseekOffline:
             self.send(chat_id, tr("offline"))
         except SoulseekSearchError as error:
-            LOG.warning("Job %s failed during %s: %s",
-                        handler.__name__, JOB_STAGE.get(), failure_details(error))
+            LOG.warning(
+                "Job %s failed during %s: %s", handler.__name__, JOB_STAGE.get(), failure_details(error)
+            )
             self.send(chat_id, tr("search_failed"))
         except Exception as error:
-            LOG.error("Job %s failed during %s: %s",
-                      handler.__name__, JOB_STAGE.get(), failure_details(error))
+            LOG.error(
+                "Job %s failed during %s: %s", handler.__name__, JOB_STAGE.get(), failure_details(error)
+            )
             try:
                 self.send(chat_id, tr("job_failed"))
             except requests.RequestException:
@@ -603,16 +692,18 @@ class Bot:
         finally:
             JOB_STAGE.reset(stage_token)
 
-    def run(self):
+    def bot_info(self):
         for attempt in range(15):
             try:
-                info = self.updates.json("GET", "/getMe")["result"]
-                break
+                return self.updates.json("GET", "/getMe")["result"]
             except requests.RequestException:
                 if attempt == 14:
                     raise
                 time.sleep(2)
-        self.contact = "https://t.me/" + info["username"]
+        raise RuntimeError("Telegram startup retries exhausted")
+
+    def run(self):
+        self.contact = "https://t.me/" + self.bot_info()["username"]
         LAST_POLL.unlink(missing_ok=True)
         offset = None
         active = {}
@@ -620,9 +711,16 @@ class Bot:
             while True:
                 try:
                     self.results.expire()
-                    updates = self.updates.json("GET", "/getUpdates", timeout=40,
-                        params={"offset": offset, "timeout": 25,
-                                "allowed_updates": '["message","callback_query"]'})
+                    updates = self.updates.json(
+                        "GET",
+                        "/getUpdates",
+                        timeout=40,
+                        params={
+                            "offset": offset,
+                            "timeout": 25,
+                            "allowed_updates": '["message","callback_query"]',
+                        },
+                    )
                     LAST_POLL.touch()
                     for update in updates["result"]:
                         offset = update["update_id"] + 1
@@ -641,8 +739,13 @@ class Bot:
                         preferred_locale = self.settings.read(chat_id).locale
                         language.set(device_locale if preferred_locale == "auto" else preferred_locale)
                         active = {key: job for key, job in active.items() if not job.done()}
-                        busy = ("busy_chat" if chat_id in active else
-                                "busy_bot" if len(active) >= MAX_ACTIVE_CHATS else None)
+                        busy = (
+                            "busy_chat"
+                            if chat_id in active
+                            else "busy_bot"
+                            if len(active) >= MAX_ACTIVE_CHATS
+                            else None
+                        )
                         if callback:
                             answer = {"callback_query_id": callback["id"]}
                             data = callback.get("data") or ""
@@ -663,7 +766,9 @@ class Bot:
                                 self.send(chat_id, tr(busy))
                             handler, args = self.handle, (text,)
                         if not busy:
-                            active[chat_id] = pool.submit(copy_context().run, self.job, chat_id, handler, *args)
+                            active[chat_id] = pool.submit(
+                                copy_context().run, self.job, chat_id, handler, *args
+                            )
                 except requests.RequestException as error:
                     LOG.warning("Telegram polling failed: %s", type(error).__name__)
                     time.sleep(4)

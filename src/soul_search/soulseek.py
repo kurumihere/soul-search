@@ -18,8 +18,18 @@ from .media import source_identity, words
 LOG = logging.getLogger("soul-search")
 
 
-FORMATS = {".flac": 4, ".alac": 3, ".wav": 3, ".ape": 3, ".wv": 3,
-           ".m4a": 2, ".opus": 2, ".ogg": 2, ".mp3": 1, ".aac": 1}
+FORMATS = {
+    ".flac": 4,
+    ".alac": 3,
+    ".wav": 3,
+    ".ape": 3,
+    ".wv": 3,
+    ".m4a": 2,
+    ".opus": 2,
+    ".ogg": 2,
+    ".mp3": 1,
+    ".aac": 1,
+}
 
 
 ASSETS = {".jpg", ".jpeg", ".png", ".cue", ".log"}
@@ -36,20 +46,26 @@ def match_quality(terms, path_words):
     if exact.issuperset(terms):
         return 3
 
-    joined = {"".join(path_words[index:index + length])
-              for index in range(len(path_words)) for length in (2, 3)
-              if index + length <= len(path_words)}
+    joined = {
+        "".join(path_words[index : index + length])
+        for index in range(len(path_words))
+        for length in (2, 3)
+        if index + length <= len(path_words)
+    }
     variants = exact | joined
     quality = 2
     for index, term in enumerate(terms):
-        if (term in variants
-                or (index > 0 and terms[index - 1] + term in exact)
-                or (index + 1 < len(terms) and term + terms[index + 1] in exact)):
+        if (
+            term in variants
+            or (index > 0 and terms[index - 1] + term in exact)
+            or (index + 1 < len(terms) and term + terms[index + 1] in exact)
+        ):
             continue
         if len(term) < 4:
             return 0
-        if not any(abs(len(term) - len(candidate)) <= 2
-                   and similar_word(term, candidate) for candidate in variants):
+        if not any(
+            abs(len(term) - len(candidate)) <= 2 and similar_word(term, candidate) for candidate in variants
+        ):
             return 0
         quality = 1
     return quality
@@ -64,8 +80,11 @@ def extension(file):
 
 
 def peer_order(peer):
-    return (bool(peer.get("hasFreeUploadSlot")), peer.get("uploadSpeed") or 0,
-            -(peer.get("queueLength") or 0))
+    return (
+        bool(peer.get("hasFreeUploadSlot")),
+        peer.get("uploadSpeed") or 0,
+        -(peer.get("queueLength") or 0),
+    )
 
 
 def audio_quality(file):
@@ -98,7 +117,9 @@ def alternate_sources(selected, candidates):
         if peer in peers or extension(candidate.file) != extension(selected.file):
             continue
         other_title, other_artist = source_identity(candidate.path)
-        if not other_artist or identity != tuple("".join(words(part)) for part in (other_title, other_artist)):
+        if not other_artist or identity != tuple(
+            "".join(words(part)) for part in (other_title, other_artist)
+        ):
             continue
         other_duration = candidate.file.get("length")
         if not duration or not other_duration:
@@ -169,13 +190,25 @@ def rank(responses, query, album, normalized=()):
         whole_title = "".join(title_terms or terms) == "".join(title_words)
         title_keywords = set(title_words)
         title_hits = len(keyword_set.intersection(title_keywords))
-        suffix_hits = next((index for index, term in enumerate(reversed(terms)) if term not in title_keywords),
-                           len(terms))
+        suffix_hits = next(
+            (index for index, term in enumerate(reversed(terms)) if term not in title_keywords), len(terms)
+        )
         match_path = item.path.parent if album else item.path.with_suffix("")
         lossless, *specs = audio_quality(item.file)
         preferred = album or source_key(item) not in normalized
-        return (quality(match_path), whole_title, exact_artist, title_match, suffix_hits, title_hits,
-                lossless, preferred, *specs, *peer_order(item.peer))
+        return (
+            quality(match_path),
+            whole_title,
+            exact_artist,
+            title_match,
+            suffix_hits,
+            title_hits,
+            lossless,
+            preferred,
+            *specs,
+            *peer_order(item.peer),
+        )
+
     return sorted(matches, key=score, reverse=True)
 
 
@@ -252,7 +285,7 @@ class Soulseek(Client):
         if title_terms:
             if len(artist_terms) == 1 and len(artist_terms[0]) >= 6:
                 artist = artist_terms[0]
-                suffix = artist[-(len(artist) // 2):]
+                suffix = artist[-(len(artist) // 2) :]
                 queries.insert(1, " ".join(["*" + suffix, *title_terms]))
             if searchable(title_terms):
                 queries.append(title_query)
@@ -267,7 +300,7 @@ class Soulseek(Client):
             attempted.add(variant)
             try:
                 responses = self.search_responses(variant)
-            except (requests.RequestException, SoulseekOffline, SoulseekSearchError):
+            except requests.RequestException, SoulseekOffline, SoulseekSearchError:
                 if not results:
                     raise
                 LOG.info("Returning results collected before a Soulseek search failed")
@@ -297,10 +330,13 @@ class Soulseek(Client):
         if not self.online():
             raise SoulseekOffline()
         try:
-            data = self.json("POST", "/searches", json={"searchText": query, "searchTimeout": 12000,
-                                                       "responseLimit": 100, "fileLimit": 2500})
+            data = self.json(
+                "POST",
+                "/searches",
+                json={"searchText": query, "searchTimeout": 12000, "responseLimit": 100, "fileLimit": 2500},
+            )
         except requests.HTTPError as error:
-            if error.response.status_code == 409 and not self.online():
+            if error.response is not None and error.response.status_code == 409 and not self.online():
                 raise SoulseekOffline() from error
             raise
         route = f"/searches/{data['id']}"
@@ -331,8 +367,9 @@ class Soulseek(Client):
     def directory(self, item, timeout=30):
         user = quote(item.peer["username"], safe="")
         folder = item.path.parent
-        entries = self.json("POST", f"/users/{user}/directory",
-                            json={"directory": str(folder)}, timeout=timeout)
+        entries = self.json(
+            "POST", f"/users/{user}/directory", json={"directory": str(folder)}, timeout=timeout
+        )
         files = []
         for entry in entries:
             for file in entry.get("files") or []:
@@ -346,8 +383,9 @@ class Soulseek(Client):
     def selection(self, item, album, codec="all"):
         if not album:
             return [item.file]
-        files = [file for file in self.directory(item)
-                 if extension(file) in FORMATS or extension(file) in ASSETS]
+        files = [
+            file for file in self.directory(item) if extension(file) in FORMATS or extension(file) in ASSETS
+        ]
         if codec != "all":
             files = [file for file in files if extension(file) in ASSETS or extension(file)[1:] == codec]
         if sum(extension(file) in FORMATS for file in files) < 2:
@@ -360,7 +398,8 @@ class Soulseek(Client):
         batch_id = job.name
         destination = f"{job.parent.name}/{job.name}"
         payload = {
-            "id": batch_id, "username": item.peer["username"],
+            "id": batch_id,
+            "username": item.peer["username"],
             "files": [{"filename": f["filename"], "size": f["size"]} for f in files],
             "options": {"destination": destination},
         }
@@ -401,9 +440,13 @@ class Soulseek(Client):
                     for _ in range(40):
                         if control:
                             control.check()
-                        completed = [file for file in job.rglob("*")
-                                     if file.is_file() and not file.is_symlink()]
-                        if len(completed) == len(files) and sum(f.stat().st_size for f in completed) == expected:
+                        completed = [
+                            file for file in job.rglob("*") if file.is_file() and not file.is_symlink()
+                        ]
+                        if (
+                            len(completed) == len(files)
+                            and sum(f.stat().st_size for f in completed) == expected
+                        ):
                             return completed
                         if control:
                             control.cancelled.wait(0.25)

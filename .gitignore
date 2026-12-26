@@ -2,3 +2,6 @@ __pycache__/
 .env
 *.env
 data/
+.coverage
+coverage.xml
+.ruff_cache/
