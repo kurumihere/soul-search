@@ -1,6 +1,6 @@
-"""Run unittest discovery with a non-empty suite and a GitHub job summary."""
+"""Run unittest discovery and save a machine-readable report even on failure."""
 
-import os
+import json
 import unittest
 from pathlib import Path
 
@@ -8,16 +8,17 @@ from pathlib import Path
 def main():
     suite = unittest.defaultTestLoader.discover("tests")
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    if summary := os.getenv("GITHUB_STEP_SUMMARY"):
-        with Path(summary).open("a") as out:
-            print("### Python tests", file=out)
-            print(
-                f"Ran {result.testsRun}, failed {len(result.failures)}, errors {len(result.errors)}, skipped {len(result.skipped)}",
-                file=out,
-            )
-            for test, details in result.failures + result.errors:
-                print(f"* `{test.id()}` - {details.strip().splitlines()[-1]}", file=out)
-    return result.testsRun > len(result.skipped) and result.wasSuccessful()
+    failures = [test.id() for test, _ in result.failures + result.errors]
+    failures.extend(test.id() for test in result.unexpectedSuccesses)
+    skipped = len(result.skipped) + len(result.expectedFailures)
+    report = {
+        "passed": max(0, result.testsRun - skipped - len(failures)),
+        "failed": len(failures),
+        "skipped": skipped,
+        "failures": failures,
+    }
+    Path("results.json").write_text(json.dumps(report))
+    return result.testsRun > skipped and result.wasSuccessful()
 
 
 if __name__ == "__main__":

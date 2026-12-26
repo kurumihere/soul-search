@@ -5,3 +5,4 @@ data/
 .coverage
 coverage.xml
 .ruff_cache/
+/results.json
