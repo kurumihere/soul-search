@@ -60,9 +60,7 @@ def render(root, jobs, artifacts):
         for step in job.get("steps", []):
             if step["conclusion"] == "failure":
                 issues.append(f"{job_name}: {step['name']} failed")
-        if status == "failure" and not any(
-            step["conclusion"] == "failure" for step in job.get("steps", [])
-        ):
+        if status == "failure" and not any(step["conclusion"] == "failure" for step in job.get("steps", [])):
             issues.append(f"{job_name}: job failed")
         status = "✅ Passed" if status == "success" else status.capitalize()
         print(
