@@ -2,12 +2,6 @@ name: CI
 
 on:
   push:
-    paths-ignore:
-      - '**/*.md'
-      - 'LICENSE'
-      - '.editorconfig'
-      - '.gitignore'
-      - '.gitattributes'
     branches: [master]
   pull_request:
     paths-ignore:
@@ -134,7 +128,7 @@ jobs:
 
   images:
     name: Release Build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
