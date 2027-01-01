@@ -108,6 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -115,10 +116,19 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: python -m pip install -r requirements-dev.txt
+      - name: Select comparison revision
+        id: baseline
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z $BASE || $BASE == 0000000000000000000000000000000000000000 ]]; then
+            BASE=$(git rev-parse --verify HEAD^ || git rev-parse HEAD)
+          fi
+          echo "sha=$BASE" >> "$GITHUB_OUTPUT"
       - name: Check out comparison revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
+          ref: ${{ steps.baseline.outputs.sha }}
           path: baseline
           persist-credentials: false
       - name: Compare ranking on fixed inputs
